@@ -43,7 +43,8 @@ describe("teardown ballot", () => {
     await bell.closed;
     const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
     await runInDurableObject(hh, (_i, state) => {
-      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table'").toArray()).toEqual([]);
+      expect(state.storage.sql.exec("SELECT 1 FROM records").toArray()).toEqual([]);
+      expect(state.storage.sql.exec("SELECT 1 FROM record_chunks").toArray()).toEqual([]);
     });
   });
 
@@ -123,7 +124,7 @@ describe("teardown ballot", () => {
     await addDevice(a.token);
     const code = await reg().mintInvite(a.space);
     await authPost("/teardown", a.token);
-    // Re-plant a code as if it had survived (a mint raced the proposal).
+    // Hand-planted: a code that survived the proposal's invite deletion. A real mint racing the proposal is not reproduced.
     await runInDurableObject(reg(), async (_i, state) => {
       const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code!))))
         .map((b) => b.toString(16).padStart(2, "0"))
@@ -151,6 +152,23 @@ describe("teardown ballot", () => {
     expect((await SELF.fetch(`https://relay.test/shares/${sid}`)).status).toBe(404);
     expect(await reg().shareOwner(osid)).toBe(other.space);
     expect((await me(other.token)).status).toBe(200);
+  });
+
+  it("the same cellar id can be bootstrapped again and stores records and blobs", async () => {
+    const first = await attach();
+    await authPost("/teardown", first.token);
+    const second = await attach(first.space);
+    const h = { ...auth(second.token), "CF-Connecting-IP": ip() };
+    const id = rid();
+    const rec = await SELF.fetch(`https://relay.test/crypt/records/${id}`, { method: "PUT", body: new Uint8Array([7, 8]), headers: h });
+    expect(rec.status).toBe(200);
+    const hash = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const blob = await SELF.fetch(`https://relay.test/blobs/${hash}`, { method: "PUT", body: new Uint8Array([1, 2, 3]), headers: h });
+    expect(blob.status).toBe(204);
+    const gotRec = await SELF.fetch(`https://relay.test/crypt/records/${id}`, { headers: h });
+    expect([...new Uint8Array(await gotRec.arrayBuffer())]).toEqual([7, 8]);
+    const gotBlob = await SELF.fetch(`https://relay.test/blobs/${hash}`, { headers: h });
+    expect([...new Uint8Array(await gotBlob.arrayBuffer())]).toEqual([1, 2, 3]);
   });
 
   it("executeTeardown is idempotent", async () => {

@@ -5,13 +5,17 @@ import type { Env } from "./env";
 export class Household extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.storage.sql.exec(`
+    this.initSchema();
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  private initSchema(): void {
+    this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, version INTEGER NOT NULL, size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS record_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
       CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS blob_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
     `);
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   /** The bell (PROTOCOL §3). Sockets live in the hibernation API, never in memory. */
@@ -47,6 +51,8 @@ export class Household extends DurableObject<Env> {
   async wipe(): Promise<void> {
     this.closeAll();
     await this.ctx.storage.deleteAll();
+    // deleteAll drops the tables; leave the resident instance empty but usable (a re-bootstrap of the same id, or a racing request).
+    this.initSchema();
   }
 
   listRecords(): { id: string; version: number }[] {
