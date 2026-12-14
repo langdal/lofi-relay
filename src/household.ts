@@ -9,6 +9,36 @@ export class Household extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, version INTEGER NOT NULL, size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS record_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
     `);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  /** The bell (PROTOCOL §3). Sockets live in the hibernation API, never in memory. */
+  override fetch(_req: Request): Response {
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1]);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  /** Sent to every open socket, the writer's included. */
+  ring(id: string, version: number): void {
+    const msg = JSON.stringify({ id, version });
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(msg);
+      } catch {
+        // a socket that died between listing and sending
+      }
+    }
+  }
+
+  closeAll(code = 1000): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(code);
+      } catch {
+        // already closing
+      }
+    }
   }
 
   listRecords(): { id: string; version: number }[] {

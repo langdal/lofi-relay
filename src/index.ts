@@ -2,6 +2,7 @@ import pkg from "../package.json";
 import { preflight, withCors } from "./cors";
 import type { Env } from "./env";
 import { empty, json, MAX_BODY_BYTES } from "./http";
+import { handleBell } from "./routes/bell";
 import { handleMembership } from "./routes/membership";
 import { handleRecords } from "./routes/records";
 
@@ -14,7 +15,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (req.method === "GET" && pathname === "/relay-info") {
     return json({ relay: "lofi-relay", version: pkg.version, encryptedOnly: true, recoveryClaim: true });
   }
-  return (await handleMembership(req, env)) ?? (await handleRecords(req, env)) ?? empty(404);
+  return (await handleBell(req, env)) ?? (await handleMembership(req, env)) ?? (await handleRecords(req, env)) ?? empty(404);
 }
 
 export default {
@@ -30,6 +31,8 @@ export default {
       const declared = Number(req.headers.get("Content-Length"));
       if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return finish(empty(413));
     }
-    return finish(await route(req, env));
+    const res = await route(req, env);
+    // A 101 carries the socket; rebuilding it for CORS would drop it (and browsers send no CORS preflight for WebSockets).
+    return res.status === 101 ? res : finish(res);
   },
 } satisfies ExportedHandler<Env>;

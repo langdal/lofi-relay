@@ -47,9 +47,9 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   }
   const body = await readBody(req);
   if (body === "too-large") return empty(413);
-  // `ok` and `version` are what Task 4 needs to ring the bell on an accepted write.
   const r = await hh.putRecord(id, body, ifMatch);
   if (!r.ok) return json({ version: r.version }, 412);
+  await hh.ring(id, r.version);
   await reg.touch(space);
   return json({ version: r.version });
 }

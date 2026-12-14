@@ -179,6 +179,12 @@ export class Registry extends DurableObject<Env> {
     };
   }
 
+  /** Sets `app` only while it is still "unknown" (a bootstrap that named none). */
+  async learnApp(space: string, app: string): Promise<void> {
+    if (!APP_PATTERN.test(app)) return;
+    this.ctx.storage.sql.exec("UPDATE households SET app = ? WHERE id = ? AND app = 'unknown'", app, space);
+  }
+
   /** Sets last_activity_at; at most one write per space per 10 minutes. */
   async touch(space: string): Promise<void> {
     const now = Date.now();
