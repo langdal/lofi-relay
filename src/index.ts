@@ -5,6 +5,7 @@ import { empty, json, MAX_BODY_BYTES } from "./http";
 import { handleBell } from "./routes/bell";
 import { handleBlobs } from "./routes/blobs";
 import { handleMembership } from "./routes/membership";
+import { handleRecovery } from "./routes/recovery";
 import { handleRecords } from "./routes/records";
 import { handleShares } from "./routes/shares";
 
@@ -17,7 +18,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (req.method === "GET" && pathname === "/relay-info") {
     return json({ relay: "lofi-relay", version: pkg.version, encryptedOnly: true, recoveryClaim: true });
   }
-  return (await handleBell(req, env)) ?? (await handleMembership(req, env)) ?? (await handleRecords(req, env)) ?? (await handleBlobs(req, env)) ?? (await handleShares(req, env)) ?? empty(404);
+  return (await handleBell(req, env)) ?? (await handleMembership(req, env)) ?? (await handleRecovery(req, env)) ?? (await handleRecords(req, env)) ?? (await handleBlobs(req, env)) ?? (await handleShares(req, env)) ?? empty(404);
 }
 
 export default {

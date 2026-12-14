@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { randomShareId, randomShortId, randomToken, sha256Hex } from "./crypto";
+import { base64urlToBytes, randomShareId, randomShortId, randomToken, sha256Base64url, sha256Hex } from "./crypto";
 import type { Env } from "./env";
 import { TokenBuckets } from "./rateLimit";
 
@@ -284,6 +284,43 @@ export class Registry extends DurableObject<Env> {
       lastActivityAt: r.last_activity_at,
       hasRecoveryVerifier: r.recovery_verifier !== null,
     };
+  }
+
+  /** 201 stored, 204 already that verifier, 200 replaced (`current` hashes to the stored one), 409 otherwise. */
+  async setVerifier(space: string, verifier: string, current?: string): Promise<201 | 204 | 200 | 409> {
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec<{ recovery_verifier: string | null }>("SELECT recovery_verifier FROM households WHERE id = ?", space).toArray()[0];
+    if (!row) return 409;
+    const stored = row.recovery_verifier;
+    if (stored === verifier) return 204;
+    let status: 201 | 200 = 201;
+    if (stored !== null) {
+      const bytes = current === undefined ? null : base64urlToBytes(current);
+      if (!bytes || (await sha256Base64url(bytes)) !== stored) return 409;
+      status = 200;
+    }
+    try {
+      sql.exec("UPDATE households SET recovery_verifier = ? WHERE id = ?", verifier, space);
+    } catch {
+      return 409; // UNIQUE: another household holds this verifier
+    }
+    return status;
+  }
+
+  /** Admin (Task 9): forgets the household's verifier. */
+  clearVerifier(space: string): void {
+    this.ctx.storage.sql.exec("UPDATE households SET recovery_verifier = NULL WHERE id = ?", space);
+  }
+
+  /** A device for the household whose verifier is `keyHashB64`; "teardown" leaves the credentials untouched. */
+  async claim(keyHashB64: string): Promise<{ token: string; cellar: string } | "no-match" | "teardown"> {
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec<{ id: string }>("SELECT id FROM households WHERE recovery_verifier = ?", keyHashB64).toArray()[0];
+    if (!row) return "no-match";
+    if (this.hasTeardown(row.id)) return "teardown";
+    const token = randomToken();
+    this.addDevice(row.id, await sha256Hex(token), "recovered device");
+    return { token, cellar: row.id };
   }
 
   /** Sets `app` only while it is still "unknown" (a bootstrap that named none). */

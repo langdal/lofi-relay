@@ -31,7 +31,7 @@ export async function authed(req: Request, reg: Stub, bucket: string | null): Pr
   return { response: r.kind === "limited" ? tooMany(r.retryAfterMs) : empty(401) };
 }
 
-async function limited(reg: Stub, req: Request, tag: string, max: number): Promise<Response | null> {
+export async function limited(reg: Stub, req: Request, tag: string, max: number): Promise<Response | null> {
   const l = await reg.limit(`${clientIp(req)}:${tag}`, max, 60_000);
   return l.ok ? null : tooMany(l.retryAfterMs);
 }
