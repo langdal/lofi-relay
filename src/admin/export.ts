@@ -51,6 +51,8 @@ export function exportHousehold(
     await writer.write(tarEnd());
     await writer.close();
   };
+  // A failed export aborts the stream: the body is truncated WITHOUT the two end-of-archive zero blocks.
+  // An importer must therefore require the end marker before trusting the archive.
   pump().catch((e) => writer.abort(e).catch(() => {}));
   return readable;
 }

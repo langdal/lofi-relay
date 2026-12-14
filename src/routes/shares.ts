@@ -57,6 +57,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     }
     // Counted even when the write overwrites, as the Node relay does.
     await reg.addShareBytes(id, body.byteLength);
+    await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
     return empty(204);
   }
 

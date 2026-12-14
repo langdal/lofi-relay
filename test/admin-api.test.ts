@@ -31,10 +31,15 @@ describe("admin auth", () => {
     }
   });
 
-  it("/household-invite with an empty secret is 401 while the setup code is intact (and the empty-code case is refused)", async () => {
+  it("/household-invite is 401 for an empty secret, also when SETUP_CODE itself is empty", async () => {
     expect((await post("/household-invite", { secret: "" })).status).toBe(401);
-    const { setupCodeMatches } = await import("../src/admin/auth");
-    expect(await setupCodeMatches({ ...env, SETUP_CODE: "" } as typeof env, "")).toBe(false);
+    const { default: worker } = await import("../src/index");
+    const res = await worker.fetch(
+      new Request("https://relay.test/household-invite", { method: "POST", headers: { "CF-Connecting-IP": ip() }, body: JSON.stringify({ secret: "" }) }),
+      { ...env, SETUP_CODE: "" } as typeof env,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(401);
   });
 
   it("a mutation without X-Admin: 1 is 401, with it passes", async () => {
@@ -173,6 +178,21 @@ describe("admin api", () => {
     const after = ((await (await get("/usage")).json()) as any).requests;
     expect(after).toBeGreaterThanOrEqual(mid);
     expect(after).toBeLessThan(mid + 5);
+  });
+
+  it("counts exactly one request per Worker request", async () => {
+    const a = await attach();
+    const requests = async () => ((await (await get("/usage")).json()) as any).requests;
+    // Reading /usage costs 1 itself (the admin setup-code throttle), so deltas are 1 + the request in between.
+    const r0 = await requests();
+    expect((await requests()) - r0).toBe(1);
+    const r1 = await requests();
+    const head = await SELF.fetch(`https://relay.test/blobs/${"c".repeat(64)}`, { method: "HEAD", headers: { Authorization: `Bearer ${a.token}`, "CF-Connecting-IP": ip() } });
+    expect(head.status).toBe(404);
+    const r2 = await requests();
+    expect(r2 - r1).toBe(2); // the HEAD counted once, not twice
+    await me(a.token);
+    expect((await requests()) - r2).toBe(2); // so did /me
   });
 
   it("unknown household or route is 404", async () => {

@@ -47,6 +47,8 @@ const APP_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 export class Registry extends DurableObject<Env> {
   private buckets = new TokenBuckets();
   private lastTouch = new Map<string, number>();
+  /** Clock seam: tests freeze it so rate-limit bursts do not depend on how fast the runner is. */
+  now: () => number = () => Date.now();
   private usage = new UsageCounter();
   private flushScheduled = false;
 
@@ -87,6 +89,7 @@ export class Registry extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     this.flushScheduled = false;
+    // Counts are drained before the SQL runs, so a failed flush loses them. Accepted: this is an estimate.
     const sql = this.ctx.storage.sql;
     for (const [day, t] of this.usage.drain()) {
       sql.exec(
@@ -150,7 +153,7 @@ export class Registry extends DurableObject<Env> {
 
   async authenticate(token: string, ip: string, bucket: string | null): Promise<AuthResult> {
     this.count("requests");
-    if (bucket !== null && !this.buckets.take(`${ip}:${bucket}`, 60, 60_000, Date.now()).ok) {
+    if (bucket !== null && !this.buckets.take(`${ip}:${bucket}`, 60, 60_000, this.now()).ok) {
       return { kind: "unauthorized" };
     }
     const hash = await sha256Hex(token);
@@ -164,9 +167,11 @@ export class Registry extends DurableObject<Env> {
     return { kind: "ok", deviceId: row.id, space: row.space, shortId: row.short_id };
   }
 
-  async limit(key: string, max: number, windowMs: number): Promise<Limit> {
-    this.count("requests");
-    return this.buckets.take(key, max, windowMs, Date.now());
+  /** `countRequest` false when the caller goes on to `authenticate`, which counts the request itself; a refusal is always counted. */
+  async limit(key: string, max: number, windowMs: number, countRequest = true): Promise<Limit> {
+    const r = this.buckets.take(key, max, windowMs, this.now());
+    if (countRequest || !r.ok) this.count("requests");
+    return r;
   }
 
   async bootstrap(code: string, cellar: string, encrypted: boolean, app?: string): Promise<JoinResult> {
@@ -174,6 +179,7 @@ export class Registry extends DurableObject<Env> {
   }
 
   async mintHouseholdCode(ttlMs: number): Promise<{ code: string; expiresAt: number }> {
+    this.count("rows", 1);
     this.prune();
     const code = randomToken();
     const expiresAt = Date.now() + ttlMs;
@@ -196,6 +202,7 @@ export class Registry extends DurableObject<Env> {
     if (sql.exec("SELECT 1 FROM households WHERE id = ?", cellar).toArray().length > 0) return "unauthorized";
     if (sql.exec("SELECT 1 FROM devices WHERE space = ? LIMIT 1", cellar).toArray().length > 0) return "unauthorized";
     if (encrypted !== true) return "not-encrypted";
+    this.count("rows", 2);
     sql.exec("DELETE FROM household_codes WHERE code_hash = ?", hash);
     sql.exec(
       "INSERT INTO households (id, app, encrypted, created_at) VALUES (?, ?, 1, ?)",
@@ -209,6 +216,7 @@ export class Registry extends DurableObject<Env> {
 
   /** Null while a teardown is pending for the space (PROTOCOL §6.4: 409). */
   async mintInvite(space: string): Promise<string | null> {
+    this.count("rows", 1);
     if (this.hasTeardown(space)) return null;
     this.prune();
     const code = randomToken();
@@ -231,6 +239,7 @@ export class Registry extends DurableObject<Env> {
     const row = sql.exec<{ space: string }>("SELECT space FROM invites WHERE code_hash = ?", hash).toArray()[0];
     if (!row) return null;
     if (this.hasTeardown(row.space)) return "teardown";
+    this.count("rows");
     sql.exec("DELETE FROM invites WHERE code_hash = ?", hash);
     this.addDevice(row.space, tokenHash, "invited device");
     return { token, cellar: row.space };
@@ -248,11 +257,13 @@ export class Registry extends DurableObject<Env> {
 
   /** True if a device of `space` with this id existed and was deleted. */
   async revoke(space: string, id: string): Promise<boolean> {
+    this.count("rows", 1);
     return this.ctx.storage.sql.exec("DELETE FROM devices WHERE id = ? AND space = ?", id, space).rowsWritten > 0;
   }
 
   /** True if the token named a device, which is now deleted. */
   async leave(token: string): Promise<boolean> {
+    this.count("rows", 1);
     return this.ctx.storage.sql.exec("DELETE FROM devices WHERE token_hash = ?", await sha256Hex(token)).rowsWritten > 0;
   }
 
@@ -271,6 +282,7 @@ export class Registry extends DurableObject<Env> {
 
   /** PROTOCOL §7. False (409) if a proposal exists or the caller is not a device of the space. */
   proposeTeardown(deviceId: string, space: string): boolean {
+    this.count("rows", 3);
     const sql = this.ctx.storage.sql;
     if (this.hasTeardown(space)) return false;
     const me = sql
@@ -291,6 +303,7 @@ export class Registry extends DurableObject<Env> {
 
   /** True if a proposal was removed. */
   withdrawTeardown(space: string): boolean {
+    this.count("rows", 1);
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM teardown_accepts WHERE space = ?", space);
     return sql.exec("DELETE FROM teardowns WHERE space = ?", space).rowsWritten > 0;
@@ -298,6 +311,7 @@ export class Registry extends DurableObject<Env> {
 
   /** False (404) with no proposal; otherwise adds the caller idempotently. */
   acceptTeardown(deviceId: string, space: string): boolean {
+    this.count("rows", 1);
     if (!this.hasTeardown(space)) return false;
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO teardown_accepts (space, device_id) VALUES (?, ?)", space, deviceId);
     return true;
@@ -347,6 +361,7 @@ export class Registry extends DurableObject<Env> {
 
   /** The last step of a teardown: credentials, ballot, share rows and the household row. Idempotent. */
   deleteHousehold(space: string): void {
+    this.count("rows", 3);
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
       for (const table of ["devices", "invites", "teardowns", "teardown_accepts", "shares"]) {
@@ -389,6 +404,7 @@ export class Registry extends DurableObject<Env> {
       if (!bytes || (await sha256Base64url(bytes)) !== stored) return 409;
       status = 200;
     }
+    this.count("rows");
     try {
       sql.exec("UPDATE households SET recovery_verifier = ? WHERE id = ?", verifier, space);
     } catch {
@@ -399,6 +415,7 @@ export class Registry extends DurableObject<Env> {
 
   /** Admin (Task 9): forgets the household's verifier. */
   clearVerifier(space: string): void {
+    this.count("rows", 1);
     this.ctx.storage.sql.exec("UPDATE households SET recovery_verifier = NULL WHERE id = ?", space);
   }
 
@@ -435,6 +452,7 @@ export class Registry extends DurableObject<Env> {
 
   /** PROTOCOL §5: 24 CSPRNG bytes, base64url, so 32 characters. */
   createShare(space: string): string {
+    this.count("rows", 1);
     const id = randomShareId();
     this.ctx.storage.sql.exec("INSERT INTO shares (id, space, bytes, created_at) VALUES (?, ?, 0, ?)", id, space, Date.now());
     return id;
@@ -446,11 +464,13 @@ export class Registry extends DurableObject<Env> {
   }
 
   addShareBytes(id: string, n: number): void {
+    this.count("rows", 1);
     this.ctx.storage.sql.exec("UPDATE shares SET bytes = bytes + ? WHERE id = ?", n, id);
   }
 
   /** Deleting the row is what gives the share's bytes back to the quota. */
   dropShare(id: string): void {
+    this.count("rows", 1);
     this.ctx.storage.sql.exec("DELETE FROM shares WHERE id = ?", id);
   }
 

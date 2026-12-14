@@ -13,7 +13,7 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   if (m !== "GET" && m !== "HEAD" && m !== "PUT") return empty(404);
 
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-  const l = await reg.limit(`${clientIp(req)}:/blobs`, 600, 60_000);
+  const l = await reg.limit(`${clientIp(req)}:/blobs`, 600, 60_000, false);
   if (!l.ok) return tooMany(l.retryAfterMs);
   const token = bearerToken(req);
   if (token === null) return empty(401);
@@ -37,7 +37,7 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   const used = await householdUsage(env, auth.space);
   const max = quotaBytes(env);
   if (used + body.byteLength > max) return quotaRefusal(used, max);
-  await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
   await hh.putBlob(id, body);
+  await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
   return empty(204);
 }

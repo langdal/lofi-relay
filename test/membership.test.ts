@@ -175,10 +175,17 @@ describe("rate limits", () => {
   it("returns 429, not 401, on the 61st /me from one IP", async () => {
     const { token } = await attach();
     const h = { "CF-Connecting-IP": "198.51.100.9" };
-    for (let i = 0; i < 60; i++) expect((await get("/me", token, h)).status).toBe(200);
-    const res = await get("/me", token, h);
-    expect(res.status).toBe(429);
-    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    // Frozen registry clock: the bucket cannot refill however slow the runner is.
+    const frozen = Date.now();
+    await (runInDurableObject as any)(registry(), (i: any) => void (i.now = () => frozen));
+    try {
+      for (let i = 0; i < 60; i++) expect((await get("/me", token, h)).status).toBe(200);
+      const res = await get("/me", token, h);
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    } finally {
+      await (runInDurableObject as any)(registry(), (i: any) => void (i.now = () => Date.now()));
+    }
   });
 
   it("429s the 11th /invite/redeem from one IP", async () => {

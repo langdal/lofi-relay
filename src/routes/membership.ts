@@ -31,8 +31,8 @@ export async function authed(req: Request, reg: Stub, bucket: string | null): Pr
   return { response: r.kind === "limited" ? tooMany(r.retryAfterMs) : empty(401) };
 }
 
-export async function limited(reg: Stub, req: Request, tag: string, max: number): Promise<Response | null> {
-  const l = await reg.limit(`${clientIp(req)}:${tag}`, max, 60_000);
+export async function limited(reg: Stub, req: Request, tag: string, max: number, countRequest = true): Promise<Response | null> {
+  const l = await reg.limit(`${clientIp(req)}:${tag}`, max, 60_000, countRequest);
   return l.ok ? null : tooMany(l.retryAfterMs);
 }
 
@@ -130,7 +130,7 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
   }
 
   if (m === "GET" && pathname === "/me") {
-    const hit = await limited(reg, req, "/me", 60);
+    const hit = await limited(reg, req, "/me", 60, false);
     if (hit) return hit;
     const a = await authed(req, reg, null);
     if ("response" in a) return a.response;

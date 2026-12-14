@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { attach, ip } from "./helpers";
@@ -98,12 +98,17 @@ describe("blobs", () => {
   it("the 601st blob request from one IP in a minute is 429", async () => {
     const { token } = await attach();
     const addr = ip();
-    // Drain the bucket through the registry (same key the route uses) so refill cannot hand a token back mid-test.
-    const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-    // 650, not 600: the bucket refills 10 tokens a second while the loop runs.
-    for (let i = 0; i < 650; i++) await reg.limit(`${addr}:/blobs`, 600, 60_000);
-    const res = await call("HEAD", hex(), token, undefined, addr);
-    expect(res.status).toBe(429);
-    expect(res.headers.get("retry-after")).not.toBeNull();
+    const reg: any = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+    // Frozen registry clock: the bucket cannot refill however slow the runner is.
+    const frozen = Date.now();
+    await (runInDurableObject as any)(reg, ((i: any) => void (i.now = () => frozen)) as any);
+    try {
+      for (let i = 0; i < 600; i++) expect((await reg.limit(`${addr}:/blobs`, 600, 60_000)).ok).toBe(true);
+      const res = await call("HEAD", hex(), token, undefined, addr);
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).not.toBeNull();
+    } finally {
+      await (runInDurableObject as any)(reg, (i: any) => void (i.now = () => Date.now()));
+    }
   }, 30_000);
 });
