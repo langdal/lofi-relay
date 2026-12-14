@@ -73,6 +73,10 @@ export class Registry extends DurableObject<Env> {
       space TEXT PRIMARY KEY, proposed_at TEXT NOT NULL,
       proposed_by_short_id TEXT NOT NULL, proposed_by_label TEXT NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS passkeys (
+      id TEXT PRIMARY KEY, public_key BLOB NOT NULL, counter INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS challenges (
+      challenge TEXT PRIMARY KEY, kind TEXT NOT NULL, expires_at INTEGER NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS usage (
       day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, rows_written INTEGER NOT NULL DEFAULT 0)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS teardown_accepts (
@@ -118,6 +122,68 @@ export class Registry extends DurableObject<Env> {
     return (
       this.ctx.storage.sql.exec("SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?", tokenHash, Date.now()).toArray().length > 0
     );
+  }
+
+  /** Stores a single-use WebAuthn challenge of `kind` ("register" | "login"). Expired ones are swept on the way. */
+  putChallenge(challenge: string, kind: string, ttlMs: number): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM challenges WHERE expires_at <= ?", Date.now());
+    sql.exec("INSERT INTO challenges (challenge, kind, expires_at) VALUES (?, ?, ?)", challenge, kind, Date.now() + ttlMs);
+  }
+
+  /** True once per challenge: it is deleted whether or not the caller's verification then succeeds. */
+  consumeChallenge(challenge: string, kind: string): boolean {
+    const sql = this.ctx.storage.sql;
+    const row = sql
+      .exec<{ kind: string; expires_at: number }>("SELECT kind, expires_at FROM challenges WHERE challenge = ?", challenge)
+      .toArray()[0];
+    if (!row) return false;
+    sql.exec("DELETE FROM challenges WHERE challenge = ?", challenge);
+    return row.kind === kind && row.expires_at > Date.now();
+  }
+
+  addPasskey(id: string, publicKey: ArrayBuffer, counter: number, name: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO passkeys (id, public_key, counter, name, created_at) VALUES (?, ?, ?, ?, ?)",
+      id,
+      publicKey,
+      counter,
+      name,
+      Date.now(),
+    );
+  }
+
+  listPasskeys(): { id: string; name: string; createdAt: number }[] {
+    return this.ctx.storage.sql
+      .exec<{ id: string; name: string; created_at: number }>("SELECT id, name, created_at FROM passkeys ORDER BY created_at")
+      .toArray()
+      .map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at }));
+  }
+
+  passkey(id: string): { id: string; publicKey: ArrayBuffer; counter: number } | null {
+    const r = this.ctx.storage.sql
+      .exec<{ id: string; public_key: ArrayBuffer; counter: number }>("SELECT id, public_key, counter FROM passkeys WHERE id = ?", id)
+      .toArray()[0];
+    return r ? { id: r.id, publicKey: r.public_key, counter: r.counter } : null;
+  }
+
+  setPasskeyCounter(id: string, counter: number): void {
+    this.ctx.storage.sql.exec("UPDATE passkeys SET counter = ? WHERE id = ?", counter, id);
+  }
+
+  /** True if the passkey existed. */
+  deletePasskey(id: string): boolean {
+    return this.ctx.storage.sql.exec("DELETE FROM passkeys WHERE id = ?", id).rowsWritten > 0;
+  }
+
+  createSession(tokenHash: string, ttlMs: number): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM sessions WHERE expires_at <= ?", Date.now());
+    sql.exec("INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)", tokenHash, Date.now() + ttlMs);
+  }
+
+  deleteSession(tokenHash: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash);
   }
 
   /** Everything the admin list shows; no household contents. */

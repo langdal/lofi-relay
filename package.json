@@ -8,18 +8,20 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "dev": "wrangler dev",
+    "e2e": "playwright test",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0"
   },
   "devDependencies": {
-    "wrangler": "^4.50.0",
     "@cloudflare/vitest-pool-workers": "0.23.0",
-    "vitest": "~4.1.0",
     "@cloudflare/workers-types": "^4.0.0",
-    "typescript": "~5.9.0",
+    "@playwright/test": "^1.66.0",
     "@vitest/runner": "~4.1.0",
-    "@vitest/snapshot": "~4.1.0"
+    "@vitest/snapshot": "~4.1.0",
+    "typescript": "~5.9.0",
+    "vitest": "~4.1.0",
+    "wrangler": "^4.50.0"
   }
 }

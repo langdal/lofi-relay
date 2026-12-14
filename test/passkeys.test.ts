@@ -1,0 +1,200 @@
+import { env } from "cloudflare:test";
+import { afterEach, describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { webauthn } from "../src/admin/passkeys";
+import { sha256Hex } from "../src/crypto";
+import { ip, SETUP } from "./helpers";
+
+const ORIGIN = "https://relay.test";
+const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+  worker.fetch(
+    new Request(`${ORIGIN}${path}`, {
+      method,
+      headers: { "CF-Connecting-IP": ip(), "X-Admin": "1", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+    {} as ExecutionContext,
+  );
+const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const credential = (challenge: string, id = "cred-1") => ({ id, response: { clientDataJSON: b64({ challenge }) } });
+const reg = () => env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+
+const real = { ...webauthn };
+afterEach(() => Object.assign(webauthn, real));
+
+function stubVerifiers(calls: unknown[] = []) {
+  webauthn.verifyRegistration = (async (opts: any) => {
+    calls.push(opts);
+    return { verified: true, registrationInfo: { credential: { id: opts.response.id, publicKey: new Uint8Array([1, 2, 3]), counter: 0 } } };
+  }) as any;
+  webauthn.verifyAuthentication = (async (opts: any) => {
+    calls.push(opts);
+    return { verified: true, authenticationInfo: { newCounter: 5 } };
+  }) as any;
+}
+
+async function registerOptions() {
+  const res = await call("POST", "/admin/api/passkeys/register/options", undefined, { "X-Setup-Code": SETUP });
+  expect(res.status).toBe(200);
+  return (await res.json()) as { challenge: string };
+}
+
+async function registerOne(id = "cred-1", name = "laptop") {
+  const { challenge } = await registerOptions();
+  return call("POST", "/admin/api/passkeys/register/verify", { setupCode: SETUP, name, response: credential(challenge, id) });
+}
+
+describe("passkey registration", () => {
+  it("options without a setup code, or with a wrong one, are 401", async () => {
+    expect((await call("POST", "/admin/api/passkeys/register/options")).status).toBe(401);
+    expect((await call("POST", "/admin/api/passkeys/register/options", undefined, { "X-Setup-Code": "nope" })).status).toBe(401);
+  });
+
+  it("options need the setup code even with a live session", async () => {
+    const token = "session-token-a";
+    await reg().createSession(await sha256Hex(token), 60_000);
+    expect((await call("POST", "/admin/api/passkeys/register/options", undefined, { Cookie: `lofi_admin=${token}` })).status).toBe(401);
+  });
+
+  it("options are bound to the request host and origin, verify checks them", async () => {
+    const calls: any[] = [];
+    stubVerifiers(calls);
+    const res = await call("POST", "/admin/api/passkeys/register/options", undefined, { "X-Setup-Code": SETUP });
+    const opts = (await res.json()) as any;
+    expect(opts.rp).toEqual({ name: "lofi-relay", id: "relay.test" });
+    await call("POST", "/admin/api/passkeys/register/verify", { setupCode: SETUP, name: "x", response: credential(opts.challenge) });
+    expect(calls[0].expectedOrigin).toBe(ORIGIN);
+    expect(calls[0].expectedRPID).toBe("relay.test");
+    expect(calls[0].expectedChallenge).toBe(opts.challenge);
+  });
+
+  it("verify needs the setup code in the body and registers nothing without it", async () => {
+    stubVerifiers();
+    const { challenge } = await registerOptions();
+    const bad = await call("POST", "/admin/api/passkeys/register/verify", { setupCode: "nope", name: "x", response: credential(challenge, "cred-unauth") });
+    expect(bad.status).toBe(401);
+    expect((await reg().listPasskeys()).map((p) => p.id)).not.toContain("cred-unauth");
+  });
+
+  it("a verified registration is listed and can be removed; a replayed challenge is 401", async () => {
+    stubVerifiers();
+    const { challenge } = await registerOptions();
+    const body = { setupCode: SETUP, name: "phone", response: credential(challenge, "cred-reg") };
+    expect((await call("POST", "/admin/api/passkeys/register/verify", body)).status).toBe(200);
+    expect((await call("POST", "/admin/api/passkeys/register/verify", body)).status).toBe(401);
+
+    const list = await call("GET", "/admin/api/passkeys", undefined, { "X-Setup-Code": SETUP });
+    const passkeys = ((await list.json()) as { passkeys: { id: string; name: string }[] }).passkeys;
+    expect(passkeys.find((p) => p.id === "cred-reg")?.name).toBe("phone");
+    expect((await call("DELETE", "/admin/api/passkeys/cred-reg", undefined, { "X-Setup-Code": SETUP })).status).toBe(204);
+    expect((await call("DELETE", "/admin/api/passkeys/cred-reg", undefined, { "X-Setup-Code": SETUP })).status).toBe(404);
+  });
+
+  it("a failed cryptographic verification registers nothing", async () => {
+    webauthn.verifyRegistration = (async () => ({ verified: false })) as any;
+    const before = (await reg().listPasskeys()).length;
+    expect((await registerOne("cred-bad")).status).toBe(401);
+    expect((await reg().listPasskeys()).length).toBe(before);
+  });
+});
+
+describe("passkey login", () => {
+  it("options return a challenge and need no credentials", async () => {
+    const res = await call("POST", "/admin/api/login/options");
+    expect(res.status).toBe(200);
+    const opts = (await res.json()) as any;
+    expect(opts.challenge.length).toBeGreaterThan(20);
+    expect(opts.rpId).toBe("relay.test");
+  });
+
+  it("verify sets an HttpOnly Secure Strict cookie that opens the admin API; logout ends it", async () => {
+    stubVerifiers();
+    expect((await registerOne("cred-login")).status).toBe(200);
+    const { challenge } = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    const res = await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-login") });
+    expect(res.status).toBe(200);
+    const set = res.headers.get("Set-Cookie")!;
+    expect(set).toMatch(/^lofi_admin=[A-Za-z0-9_-]{43};/);
+    for (const attr of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/admin", "Max-Age=43200"]) expect(set).toContain(attr);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+    const cookie = set.split(";")[0]!;
+    expect((await call("GET", "/admin/api/households", undefined, { Cookie: cookie })).status).toBe(200);
+    expect((await call("POST", "/admin/api/logout", undefined, { Cookie: cookie })).status).toBe(204);
+    expect((await call("GET", "/admin/api/households", undefined, { Cookie: cookie })).status).toBe(401);
+  });
+
+  it("a replayed or unknown challenge is 401 and mints no session", async () => {
+    stubVerifiers();
+    await registerOne("cred-replay");
+    const { challenge } = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    const body = { response: credential(challenge, "cred-replay") };
+    expect((await call("POST", "/admin/api/login/verify", body)).status).toBe(200);
+    const replay = await call("POST", "/admin/api/login/verify", body);
+    expect(replay.status).toBe(401);
+    expect(replay.headers.get("Set-Cookie")).toBeNull();
+    expect((await call("POST", "/admin/api/login/verify", { response: credential("never-issued", "cred-replay") })).status).toBe(401);
+  });
+
+  it("a registration challenge cannot be used to log in", async () => {
+    stubVerifiers();
+    await registerOne("cred-kind");
+    const { challenge } = await registerOptions();
+    expect((await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-kind") })).status).toBe(401);
+  });
+
+  it("an unknown credential id and a failed verification are 401", async () => {
+    stubVerifiers();
+    const a = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    expect((await call("POST", "/admin/api/login/verify", { response: credential(a.challenge, "no-such") })).status).toBe(401);
+    await registerOne("cred-fail");
+    webauthn.verifyAuthentication = (async () => ({ verified: false })) as any;
+    const b = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    expect((await call("POST", "/admin/api/login/verify", { response: credential(b.challenge, "cred-fail") })).status).toBe(401);
+  });
+
+  it("an expired challenge is 401", async () => {
+    stubVerifiers();
+    await registerOne("cred-exp");
+    const { challenge } = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    const { runInDurableObject } = await import("cloudflare:test");
+    await runInDurableObject(reg(), (_i, s) => s.storage.sql.exec("UPDATE challenges SET expires_at = ?", Date.now() - 1));
+    expect((await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-exp") })).status).toBe(401);
+  });
+
+  it("stores the new signature counter", async () => {
+    stubVerifiers();
+    await registerOne("cred-ctr");
+    const { challenge } = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-ctr") });
+    expect((await reg().passkey("cred-ctr"))?.counter).toBe(5);
+  });
+});
+
+describe("the real library runs in workerd", () => {
+  it("generates registration options and rejects a garbage response without throwing out of the route", async () => {
+    const { challenge } = await registerOptions();
+    const res = await call("POST", "/admin/api/passkeys/register/verify", {
+      setupCode: SETUP,
+      name: "x",
+      response: { id: "x", rawId: "x", type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64({ challenge, type: "webauthn.create", origin: ORIGIN }), attestationObject: "AA" } },
+    });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("the admin page", () => {
+  it("is HTML with a strict CSP and no CORS", async () => {
+    const res = await call("GET", "/admin");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const csp = res.headers.get("Content-Security-Policy")!;
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    const nonce = /script-src 'nonce-([^']+)'/.exec(csp)![1];
+    expect(await res.text()).toContain(`nonce="${nonce}"`);
+  });
+});
