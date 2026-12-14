@@ -31,12 +31,14 @@ export async function sha256Base64url(bytes: Uint8Array): Promise<string> {
   return toBase64url(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 }
 
-/** Strict unpadded base64url decode; null for anything else. */
+/** Strict, canonical, unpadded base64url decode; null for anything else. */
 export function base64urlToBytes(s: string): Uint8Array | null {
   if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) return null;
   const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
   const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  // Canonical only: a final character with stray low bits decodes to the same bytes as another string.
+  return toBase64url(bytes) === s ? bytes : null;
 }
 
 /** 4 uniform chars from the no-lookalike alphabet, not in `taken`. Throws after 100 attempts. */

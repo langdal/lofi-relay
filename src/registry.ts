@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { base64urlToBytes, randomShareId, randomShortId, randomToken, sha256Base64url, sha256Hex } from "./crypto";
 import type { Env } from "./env";
 import { TokenBuckets } from "./rateLimit";
+import { dayOf, FLUSH_INTERVAL_MS, UsageCounter, type UsageKind } from "./usage";
 
 export type AuthResult =
   | { kind: "ok"; deviceId: string; space: string; shortId: string }
@@ -14,6 +15,17 @@ export type HouseholdRow = {
   createdAt: string;
   lastActivityAt: string | null;
   hasRecoveryVerifier: boolean;
+};
+
+export type AdminHousehold = {
+  id: string;
+  app: string;
+  createdAt: string;
+  lastActivityAt: string | null;
+  devices: { id: string; shortId: string; label: string; createdAt: string }[];
+  sharesBytes: number;
+  recoveryVerifier: boolean;
+  teardownPending: boolean;
 };
 
 export type DeviceInfo = { id: string; shortId: string; label: string };
@@ -35,6 +47,8 @@ const APP_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 export class Registry extends DurableObject<Env> {
   private buckets = new TokenBuckets();
   private lastTouch = new Map<string, number>();
+  private usage = new UsageCounter();
+  private flushScheduled = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -56,11 +70,86 @@ export class Registry extends DurableObject<Env> {
     sql.exec(`CREATE TABLE IF NOT EXISTS teardowns (
       space TEXT PRIMARY KEY, proposed_at TEXT NOT NULL,
       proposed_by_short_id TEXT NOT NULL, proposed_by_label TEXT NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS usage (
+      day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, rows_written INTEGER NOT NULL DEFAULT 0)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS teardown_accepts (
       space TEXT NOT NULL, device_id TEXT NOT NULL, PRIMARY KEY (space, device_id))`);
   }
 
+  /** Counts into memory; an alarm writes the batch, so no row is spent per request. */
+  count(kind: UsageKind, n = 1): void {
+    this.usage.count(kind, n);
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    void this.ctx.storage.setAlarm(Date.now() + FLUSH_INTERVAL_MS);
+  }
+
+  async alarm(): Promise<void> {
+    this.flushScheduled = false;
+    const sql = this.ctx.storage.sql;
+    for (const [day, t] of this.usage.drain()) {
+      sql.exec(
+        `INSERT INTO usage (day, requests, rows_written) VALUES (?1, ?2, ?3)
+         ON CONFLICT(day) DO UPDATE SET requests = requests + ?2, rows_written = rows_written + ?3`,
+        day,
+        t.requests,
+        t.rows,
+      );
+    }
+    sql.exec("DELETE FROM usage WHERE day < ?", dayOf(Date.now() - 35 * 24 * 3600_000));
+  }
+
+  /** Today's counts: flushed rows plus what is still in memory. An estimate, by design. */
+  usageToday(): { day: string; requests: number; rowsWritten: number } {
+    const day = dayOf(Date.now());
+    const row = this.ctx.storage.sql
+      .exec<{ requests: number; rows_written: number }>("SELECT requests, rows_written FROM usage WHERE day = ?", day)
+      .toArray()[0];
+    const mem = this.usage.peek(day);
+    return { day, requests: (row?.requests ?? 0) + mem.requests, rowsWritten: (row?.rows_written ?? 0) + mem.rows };
+  }
+
+  /** True while the session (sha256 hex of the cookie value) exists and has not expired. */
+  sessionValid(tokenHash: string): boolean {
+    return (
+      this.ctx.storage.sql.exec("SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?", tokenHash, Date.now()).toArray().length > 0
+    );
+  }
+
+  /** Everything the admin list shows; no household contents. */
+  adminHouseholds(): AdminHousehold[] {
+    const sql = this.ctx.storage.sql;
+    const devices = sql
+      .exec<{ id: string; space: string; short_id: string; label: string; created_at: number }>(
+        "SELECT id, space, short_id, label, created_at FROM devices ORDER BY created_at, rowid",
+      )
+      .toArray();
+    const shares = new Map(
+      sql.exec<{ space: string; n: number }>("SELECT space, SUM(bytes) AS n FROM shares GROUP BY space").toArray().map((r) => [r.space, r.n]),
+    );
+    const torn = new Set(sql.exec<{ space: string }>("SELECT space FROM teardowns").toArray().map((r) => r.space));
+    return sql
+      .exec<{ id: string; app: string; created_at: string; last_activity_at: string | null; recovery_verifier: string | null }>(
+        "SELECT id, app, created_at, last_activity_at, recovery_verifier FROM households ORDER BY created_at, rowid",
+      )
+      .toArray()
+      .map((h) => ({
+        id: h.id,
+        app: h.app,
+        createdAt: h.created_at,
+        lastActivityAt: h.last_activity_at,
+        devices: devices
+          .filter((d) => d.space === h.id)
+          .map((d) => ({ id: d.id, shortId: d.short_id, label: d.label, createdAt: new Date(d.created_at).toISOString() })),
+        sharesBytes: shares.get(h.id) ?? 0,
+        recoveryVerifier: h.recovery_verifier !== null,
+        teardownPending: torn.has(h.id),
+      }));
+  }
+
   async authenticate(token: string, ip: string, bucket: string | null): Promise<AuthResult> {
+    this.count("requests");
     if (bucket !== null && !this.buckets.take(`${ip}:${bucket}`, 60, 60_000, Date.now()).ok) {
       return { kind: "unauthorized" };
     }
@@ -76,6 +165,7 @@ export class Registry extends DurableObject<Env> {
   }
 
   async limit(key: string, max: number, windowMs: number): Promise<Limit> {
+    this.count("requests");
     return this.buckets.take(key, max, windowMs, Date.now());
   }
 
@@ -335,6 +425,7 @@ export class Registry extends DurableObject<Env> {
     const last = this.lastTouch.get(space);
     if (last !== undefined && now - last < TOUCH_INTERVAL_MS) return;
     this.lastTouch.set(space, now);
+    this.count("rows");
     this.ctx.storage.sql.exec(
       "UPDATE households SET last_activity_at = ? WHERE id = ?",
       new Date(now).toISOString(),
@@ -375,6 +466,7 @@ export class Registry extends DurableObject<Env> {
   }
 
   private addDevice(space: string, tokenHash: string, label: string): void {
+    this.count("rows", 2);
     const sql = this.ctx.storage.sql;
     const taken = new Set(
       sql.exec<{ short_id: string }>("SELECT short_id FROM devices WHERE space = ?", space).toArray().map((r) => r.short_id),

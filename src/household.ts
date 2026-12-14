@@ -2,6 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import { readChunks, writeChunks } from "./chunks";
 import type { Env } from "./env";
 
+export type ExportItem =
+  | { cursor: string; kind: "record"; name: string; version: number; bytes: Uint8Array }
+  | { cursor: string; kind: "blob"; name: string; bytes: Uint8Array };
+
 export class Household extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -117,6 +121,28 @@ export class Household extends DurableObject<Env> {
 
   blobBytes(): number {
     return (this.ctx.storage.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM blobs").one() as { n: number }).n;
+  }
+
+  /**
+   * Export (Task 9): the item after `cursor` (null starts), records first then blobs, each in id order.
+   * One item per call so the caller's memory is bounded by the largest single value.
+   */
+  exportNext(cursor: string | null): ExportItem | null {
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      if (cursor === null || cursor.startsWith("r:")) {
+        const row = sql
+          .exec("SELECT id, version FROM records WHERE id > ? ORDER BY id LIMIT 1", cursor === null ? "" : cursor.slice(2))
+          .toArray()[0] as { id: string; version: number } | undefined;
+        if (row) {
+          return { cursor: `r:${row.id}`, kind: "record", name: row.id, version: row.version, bytes: readChunks(sql, "record_chunks", row.id) ?? new Uint8Array(0) } as ExportItem;
+        }
+      }
+      const after = cursor !== null && cursor.startsWith("b:") ? cursor.slice(2) : "";
+      const blob = sql.exec("SELECT hash FROM blobs WHERE hash > ? ORDER BY hash LIMIT 1", after).toArray()[0] as { hash: string } | undefined;
+      if (!blob) return null;
+      return { cursor: `b:${blob.hash}`, kind: "blob", name: blob.hash, bytes: readChunks(sql, "blob_chunks", blob.hash) ?? new Uint8Array(0) } as ExportItem;
+    });
   }
 
   /** A client message is never expected; accepting it keeps a hibernated socket from throwing. */

@@ -54,3 +54,13 @@ describe("crypto", () => {
     expect(timingSafeEqualHex("abcd", "abc")).toBe(false);
   });
 });
+
+describe("base64urlToBytes canonical form", () => {
+  it("rejects a final character with stray low bits", async () => {
+    const { base64urlToBytes } = await import("../src/crypto");
+    expect(base64urlToBytes("AA")).toEqual(new Uint8Array([0]));
+    expect(base64urlToBytes("AB")).toBeNull(); // decodes to [0] too, but is not what encoding produces
+    expect(base64urlToBytes("A".repeat(42) + "B")).toBeNull();
+    expect(base64urlToBytes("A".repeat(43))).toEqual(new Uint8Array(32));
+  });
+});

@@ -50,6 +50,7 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   const r = await hh.putRecord(id, body, ifMatch);
   if (!r.ok) return json({ version: r.version }, 412);
   await hh.ring(id, r.version);
+  await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
   await reg.touch(space);
   return json({ version: r.version });
 }

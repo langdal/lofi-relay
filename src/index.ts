@@ -1,3 +1,4 @@
+import { handleAdminApi } from "./admin/api";
 import pkg from "../package.json";
 import { preflight, withCors } from "./cors";
 import type { Env } from "./env";
@@ -18,7 +19,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (req.method === "GET" && pathname === "/relay-info") {
     return json({ relay: "lofi-relay", version: pkg.version, encryptedOnly: true, recoveryClaim: true });
   }
-  return (await handleBell(req, env)) ?? (await handleMembership(req, env)) ?? (await handleRecovery(req, env)) ?? (await handleRecords(req, env)) ?? (await handleBlobs(req, env)) ?? (await handleShares(req, env)) ?? empty(404);
+  return (await handleAdminApi(req, env)) ?? (await handleBell(req, env)) ?? (await handleMembership(req, env)) ?? (await handleRecovery(req, env)) ?? (await handleRecords(req, env)) ?? (await handleBlobs(req, env)) ?? (await handleShares(req, env)) ?? empty(404);
 }
 
 export default {

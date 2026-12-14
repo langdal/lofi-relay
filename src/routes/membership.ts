@@ -1,4 +1,4 @@
-import { sha256Hex, timingSafeEqualHex } from "../crypto";
+import { setupCodeMatches } from "../admin/auth";
 import type { Env } from "../env";
 import { bearerToken, clientIp, empty, json, readBody, tooMany } from "../http";
 import { executeTeardown } from "../teardown";
@@ -56,8 +56,7 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     if (hit) return hit;
     const p = await parse(req);
     if ("response" in p) return p.response;
-    const [a, b] = await Promise.all([sha256Hex(str(p.body.secret)), sha256Hex(env.SETUP_CODE)]);
-    if (!timingSafeEqualHex(a, b)) return empty(401);
+    if (!(await setupCodeMatches(env, str(p.body.secret)))) return empty(401);
     return json({ code: (await reg.mintHouseholdCode(HOUSEHOLD_CODE_TTL_MS)).code });
   }
 
