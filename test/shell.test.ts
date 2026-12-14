@@ -89,9 +89,9 @@ describe("request size cap", () => {
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
   });
 
-  it("does not 413 a body at the cap (reaches routing: 404)", async () => {
+  it("does not 413 a body at the cap (reaches routing: 401 from auth)", async () => {
     const res = await SELF.fetch("https://relay.test/crypt/records/x", { method: "PUT", body: new Uint8Array(1024) });
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(401);
   });
 });
 

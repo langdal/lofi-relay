@@ -22,7 +22,7 @@ async function parse(req: Request): Promise<Parsed> {
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** Token from the header, checked by the registry; a failure is the response to return. */
-async function authed(req: Request, reg: Stub, bucket: string | null): Promise<{ ok: Extract<AuthResult, { kind: "ok" }> } | { response: Response }> {
+export async function authed(req: Request, reg: Stub, bucket: string | null): Promise<{ ok: Extract<AuthResult, { kind: "ok" }> } | { response: Response }> {
   const token = bearerToken(req);
   if (token === null) return { response: empty(401) };
   const r = await reg.authenticate(token, clientIp(req), bucket);
