@@ -17,6 +17,13 @@ export type HouseholdRow = {
 };
 
 export type DeviceInfo = { id: string; shortId: string; label: string };
+export type TeardownView = {
+  proposedAt: string;
+  proposedByShortId: string;
+  proposedByLabel: string;
+  youAccepted: boolean;
+  devices: { shortId: string; label: string; accepted: boolean }[];
+};
 export type Limit = { ok: true } | { ok: false; retryAfterMs: number };
 /** "unauthorized" → 401, "not-encrypted" → 409. */
 export type JoinResult = { token: string } | "unauthorized" | "not-encrypted";
@@ -110,7 +117,9 @@ export class Registry extends DurableObject<Env> {
     return { token };
   }
 
-  async mintInvite(space: string): Promise<string> {
+  /** Null while a teardown is pending for the space (PROTOCOL §6.4: 409). */
+  async mintInvite(space: string): Promise<string | null> {
+    if (this.hasTeardown(space)) return null;
     this.prune();
     const code = randomToken();
     this.ctx.storage.sql.exec(
@@ -122,7 +131,8 @@ export class Registry extends DurableObject<Env> {
     return code;
   }
 
-  async redeemInvite(code: string): Promise<{ token: string; cellar: string } | null> {
+  /** "teardown": the invite's space is being torn down; the code is left unburned (PROTOCOL §6.5). */
+  async redeemInvite(code: string): Promise<{ token: string; cellar: string } | "teardown" | null> {
     const hash = await sha256Hex(code);
     const token = randomToken();
     const tokenHash = await sha256Hex(token);
@@ -130,6 +140,7 @@ export class Registry extends DurableObject<Env> {
     this.prune();
     const row = sql.exec<{ space: string }>("SELECT space FROM invites WHERE code_hash = ?", hash).toArray()[0];
     if (!row) return null;
+    if (this.hasTeardown(row.space)) return "teardown";
     sql.exec("DELETE FROM invites WHERE code_hash = ?", hash);
     this.addDevice(row.space, tokenHash, "invited device");
     return { token, cellar: row.space };
@@ -155,11 +166,104 @@ export class Registry extends DurableObject<Env> {
     return this.ctx.storage.sql.exec("DELETE FROM devices WHERE token_hash = ?", await sha256Hex(token)).rowsWritten > 0;
   }
 
-  async me(deviceId: string, space: string): Promise<{ shortId: string } | null> {
+  async me(deviceId: string, space: string): Promise<{ shortId: string; teardown?: TeardownView } | null> {
     const row = this.ctx.storage.sql
       .exec<{ short_id: string }>("SELECT short_id FROM devices WHERE id = ? AND space = ?", deviceId, space)
       .toArray()[0];
-    return row ? { shortId: row.short_id } : null;
+    if (!row) return null;
+    const teardown = this.teardownFor(deviceId, space);
+    return teardown ? { shortId: row.short_id, teardown } : { shortId: row.short_id };
+  }
+
+  private hasTeardown(space: string): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM teardowns WHERE space = ?", space).toArray().length > 0;
+  }
+
+  /** PROTOCOL §7. False (409) if a proposal exists or the caller is not a device of the space. */
+  proposeTeardown(deviceId: string, space: string): boolean {
+    const sql = this.ctx.storage.sql;
+    if (this.hasTeardown(space)) return false;
+    const me = sql
+      .exec<{ short_id: string; label: string }>("SELECT short_id, label FROM devices WHERE id = ? AND space = ?", deviceId, space)
+      .toArray()[0];
+    if (!me) return false;
+    sql.exec(
+      "INSERT INTO teardowns (space, proposed_at, proposed_by_short_id, proposed_by_label) VALUES (?, ?, ?, ?)",
+      space,
+      new Date().toISOString(),
+      me.short_id,
+      me.label,
+    );
+    sql.exec("INSERT INTO teardown_accepts (space, device_id) VALUES (?, ?)", space, deviceId);
+    sql.exec("DELETE FROM invites WHERE space = ?", space);
+    return true;
+  }
+
+  /** True if a proposal was removed. */
+  withdrawTeardown(space: string): boolean {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM teardown_accepts WHERE space = ?", space);
+    return sql.exec("DELETE FROM teardowns WHERE space = ?", space).rowsWritten > 0;
+  }
+
+  /** False (404) with no proposal; otherwise adds the caller idempotently. */
+  acceptTeardown(deviceId: string, space: string): boolean {
+    if (!this.hasTeardown(space)) return false;
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO teardown_accepts (space, device_id) VALUES (?, ?)", space, deviceId);
+    return true;
+  }
+
+  /** A proposal exists and every current device has accepted (stale accepted ids are harmless). */
+  isRipe(space: string): boolean {
+    if (!this.hasTeardown(space)) return false;
+    return (
+      this.ctx.storage.sql
+        .exec(
+          `SELECT 1 FROM devices d WHERE d.space = ?1
+           AND NOT EXISTS (SELECT 1 FROM teardown_accepts a WHERE a.space = ?1 AND a.device_id = d.id) LIMIT 1`,
+          space,
+        )
+        .toArray().length === 0
+    );
+  }
+
+  /** The `/me` ballot shape (PROTOCOL §6.9), or null with no proposal. */
+  teardownFor(deviceId: string, space: string): TeardownView | null {
+    const sql = this.ctx.storage.sql;
+    const t = sql
+      .exec<{ proposed_at: string; proposed_by_short_id: string; proposed_by_label: string }>(
+        "SELECT proposed_at, proposed_by_short_id, proposed_by_label FROM teardowns WHERE space = ?",
+        space,
+      )
+      .toArray()[0];
+    if (!t) return null;
+    const accepted = new Set(
+      sql.exec<{ device_id: string }>("SELECT device_id FROM teardown_accepts WHERE space = ?", space).toArray().map((r) => r.device_id),
+    );
+    const devices = sql
+      .exec<{ id: string; short_id: string; label: string }>(
+        "SELECT id, short_id, label FROM devices WHERE space = ? ORDER BY created_at, rowid",
+        space,
+      )
+      .toArray();
+    return {
+      proposedAt: t.proposed_at,
+      proposedByShortId: t.proposed_by_short_id,
+      proposedByLabel: t.proposed_by_label,
+      youAccepted: accepted.has(deviceId),
+      devices: devices.map((d) => ({ shortId: d.short_id, label: d.label, accepted: accepted.has(d.id) })),
+    };
+  }
+
+  /** The last step of a teardown: credentials, ballot, share rows and the household row. Idempotent. */
+  deleteHousehold(space: string): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      for (const table of ["devices", "invites", "teardowns", "teardown_accepts", "shares"]) {
+        sql.exec(`DELETE FROM ${table} WHERE space = ?`, space);
+      }
+      sql.exec("DELETE FROM households WHERE id = ?", space);
+    });
   }
 
   async household(space: string): Promise<HouseholdRow | null> {

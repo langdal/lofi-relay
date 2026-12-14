@@ -1,6 +1,7 @@
 import { sha256Hex, timingSafeEqualHex } from "../crypto";
 import type { Env } from "../env";
 import { bearerToken, clientIp, empty, json, readBody, tooMany } from "../http";
+import { executeTeardown } from "../teardown";
 import type { AuthResult, Registry } from "../registry";
 
 const HOUSEHOLD_CODE_TTL_MS = 7 * 24 * 3600_000;
@@ -73,7 +74,8 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
   if (m === "POST" && pathname === "/invite") {
     const a = await authed(req, reg, "/invite");
     if ("response" in a) return a.response;
-    return json({ code: await reg.mintInvite(a.ok.space) });
+    const code = await reg.mintInvite(a.ok.space);
+    return code === null ? empty(409) : json({ code });
   }
 
   if (m === "POST" && pathname === "/invite/redeem") {
@@ -82,6 +84,7 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     const p = await parse(req);
     if ("response" in p) return p.response;
     const r = await reg.redeemInvite(str(p.body.code));
+    if (r === "teardown") return empty(409);
     return r ? json(r) : empty(401);
   }
 
@@ -90,7 +93,9 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     if ("response" in a) return a.response;
     const p = await parse(req);
     if ("response" in p) return p.response;
-    return (await reg.revoke(a.ok.space, str(p.body.id))) ? json({}) : empty(404);
+    if (!(await reg.revoke(a.ok.space, str(p.body.id)))) return empty(404);
+    if (await reg.isRipe(a.ok.space)) await executeTeardown(env, a.ok.space);
+    return json({});
   }
 
   if (m === "POST" && pathname === "/leave") {
@@ -99,7 +104,24 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     const p = await parse(req);
     if ("response" in p) return p.response;
     await reg.leave(bearerToken(req)!);
+    if (await reg.isRipe(a.ok.space)) await executeTeardown(env, a.ok.space);
     return empty(204);
+  }
+
+  if ((pathname === "/teardown" && (m === "POST" || m === "DELETE")) || (pathname === "/teardown/accept" && m === "POST")) {
+    const a = await authed(req, reg, "/teardown");
+    if ("response" in a) return a.response;
+    const { space, deviceId } = a.ok;
+    if (m === "POST" && pathname === "/teardown") {
+      if (!(await reg.proposeTeardown(deviceId, space))) return empty(409);
+    } else if (m === "POST") {
+      if (!(await reg.acceptTeardown(deviceId, space))) return empty(404);
+    } else {
+      return (await reg.withdrawTeardown(space)) ? json({}) : empty(404);
+    }
+    const complete = await reg.isRipe(space);
+    if (complete) await executeTeardown(env, space);
+    return json({ complete });
   }
 
   if (m === "GET" && pathname === "/devices") {

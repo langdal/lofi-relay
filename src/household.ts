@@ -43,6 +43,12 @@ export class Household extends DurableObject<Env> {
     }
   }
 
+  /** Teardown (PROTOCOL §7): hang up every bell socket, then erase everything. Idempotent. */
+  async wipe(): Promise<void> {
+    this.closeAll();
+    await this.ctx.storage.deleteAll();
+  }
+
   listRecords(): { id: string; version: number }[] {
     return this.ctx.storage.sql.exec("SELECT id, version FROM records").toArray() as { id: string; version: number }[];
   }

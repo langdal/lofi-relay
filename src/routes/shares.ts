@@ -34,8 +34,8 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   // Always 204: the ack may be retried and "already gone" is the outcome it wanted.
   if (m === "POST" && id && section === "ack") {
     if (SHARE_ID.test(id) && (await reg.shareOwner(id)) !== null) {
-      await shareOf(id).wipe();
       await reg.dropShare(id);
+      await shareOf(id).wipe();
     }
     return empty(204);
   }

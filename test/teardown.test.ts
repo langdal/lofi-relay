@@ -1,0 +1,162 @@
+import { SELF, env, runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { executeTeardown } from "../src/teardown";
+import { attach, ip, post } from "./helpers";
+
+const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+const authPost = (path: string, token: string, body: unknown = {}) => post(path, body, auth(token));
+const send = (method: string, path: string, token: string) =>
+  SELF.fetch(`https://relay.test${path}`, { method, headers: { ...auth(token), "CF-Connecting-IP": ip() } });
+const me = (token: string) => send("GET", "/me", token);
+const reg = () => env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+const rid = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+async function addDevice(token: string): Promise<string> {
+  const code = ((await (await authPost("/invite", token)).json()) as { code: string }).code;
+  const res = await post("/invite/redeem", { code });
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { token: string }).token;
+}
+
+async function openBell(token: string): Promise<{ closed: Promise<void> }> {
+  const res = await SELF.fetch("https://relay.test/crypt/ws", {
+    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip(), "Sec-WebSocket-Protocol": `prepper.token.${token}` },
+  });
+  expect(res.status).toBe(101);
+  const ws = res.webSocket!;
+  ws.accept();
+  return { closed: new Promise((r) => ws.addEventListener("close", () => r())) };
+}
+
+describe("teardown ballot", () => {
+  it("a one-device household is torn down at once, bell closed, records gone", async () => {
+    const { space, token } = await attach();
+    const bell = await openBell(token);
+    const id = rid();
+    await SELF.fetch(`https://relay.test/crypt/records/${id}`, { method: "PUT", body: new Uint8Array([1]), headers: { ...auth(token), "CF-Connecting-IP": ip() } });
+    const res = await authPost("/teardown", token);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ complete: true });
+    expect((await me(token)).status).toBe(401);
+    expect(await reg().household(space)).toBeNull();
+    expect(await reg().devices(space)).toEqual([]);
+    await bell.closed;
+    const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
+    await runInDurableObject(hh, (_i, state) => {
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table'").toArray()).toEqual([]);
+    });
+  });
+
+  it("two devices: propose, /me shows the ballot, /invite is 409, accept completes", async () => {
+    const a = await attach();
+    const bToken = await addDevice(a.token);
+    const prop = await authPost("/teardown", a.token);
+    expect(await prop.json()).toEqual({ complete: false });
+    const view = (await (await me(bToken)).json()) as { shortId: string; teardown: any };
+    expect(view.teardown).toEqual({
+      proposedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+      proposedByShortId: expect.stringMatching(/^[2-9A-HJKMNP-Z]{4}$/),
+      proposedByLabel: "bootstrap device",
+      youAccepted: false,
+      devices: [
+        { shortId: expect.any(String), label: "bootstrap device", accepted: true },
+        { shortId: expect.any(String), label: "invited device", accepted: false },
+      ],
+    });
+    expect(((await (await me(a.token)).json()) as any).teardown.youAccepted).toBe(true);
+    expect((await authPost("/invite", a.token)).status).toBe(409);
+    expect((await authPost("/teardown", bToken)).status).toBe(409);
+    const acc = await authPost("/teardown/accept", bToken);
+    expect(acc.status).toBe(200);
+    expect(await acc.json()).toEqual({ complete: true });
+    expect((await me(a.token)).status).toBe(401);
+    expect((await me(bToken)).status).toBe(401);
+  });
+
+  it("accept with no proposal is 404; GET /teardown does not exist", async () => {
+    const { token } = await attach();
+    expect((await authPost("/teardown/accept", token)).status).toBe(404);
+    expect((await send("GET", "/teardown", token)).status).toBe(404);
+  });
+
+  it("withdraw is 200 {} once, then 404", async () => {
+    const a = await attach();
+    await addDevice(a.token);
+    await authPost("/teardown", a.token);
+    const w = await send("DELETE", "/teardown", a.token);
+    expect(w.status).toBe(200);
+    expect(await w.json()).toEqual({});
+    expect((await send("DELETE", "/teardown", a.token)).status).toBe(404);
+    expect(((await (await me(a.token)).json()) as any).teardown).toBeUndefined();
+  });
+
+  it("revoking the last undecided device ripens the ballot", async () => {
+    const a = await attach();
+    const bToken = await addDevice(a.token);
+    const devices = (await reg().devices(a.space)) as { id: string; label: string }[];
+    const b = devices.find((d) => d.label === "invited device")!;
+    await authPost("/teardown", a.token);
+    expect((await authPost("/revoke", a.token, { id: b.id })).status).toBe(200);
+    expect((await me(a.token)).status).toBe(401);
+    expect((await me(bToken)).status).toBe(401);
+    expect(await reg().household(a.space)).toBeNull();
+  });
+
+  it("leaving the last undecided device ripens the ballot", async () => {
+    const a = await attach();
+    const bToken = await addDevice(a.token);
+    await authPost("/teardown", a.token);
+    expect((await authPost("/leave", bToken)).status).toBe(204);
+    expect((await me(a.token)).status).toBe(401);
+  });
+
+  it("the proposal deletes pending member invites; redeeming one is 401", async () => {
+    const a = await attach();
+    await addDevice(a.token);
+    const code = ((await (await authPost("/invite", a.token)).json()) as { code: string }).code;
+    await authPost("/teardown", a.token);
+    expect((await post("/invite/redeem", { code })).status).toBe(401);
+  });
+
+  it("redeeming a valid code while a teardown is pending is 409 and does not burn it", async () => {
+    const a = await attach();
+    await addDevice(a.token);
+    const code = await reg().mintInvite(a.space);
+    await authPost("/teardown", a.token);
+    // Re-plant a code as if it had survived (a mint raced the proposal).
+    await runInDurableObject(reg(), async (_i, state) => {
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code!))))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      state.storage.sql.exec("INSERT INTO invites (code_hash, space, expires_at) VALUES (?, ?, ?)", hash, a.space, Date.now() + 60_000);
+    });
+    expect((await post("/invite/redeem", { code })).status).toBe(409);
+    await runInDurableObject(reg(), (_i, state) => {
+      expect(state.storage.sql.exec("SELECT 1 FROM invites WHERE space = ?", a.space).toArray()).toHaveLength(1);
+    });
+  });
+
+  it("deletes the space's shares and their quota; other spaces are untouched", async () => {
+    const a = await attach();
+    const other = await attach();
+    const mk = async (token: string) => {
+      const sid = ((await (await authPost("/shares", token)).json()) as { id: string }).id;
+      await SELF.fetch(`https://relay.test/shares/${sid}`, { method: "PUT", body: new Uint8Array(10), headers: { ...auth(token), "CF-Connecting-IP": ip() } });
+      return sid;
+    };
+    const sid = await mk(a.token);
+    const osid = await mk(other.token);
+    await authPost("/teardown", a.token);
+    expect(await reg().shareOwner(sid)).toBeNull();
+    expect((await SELF.fetch(`https://relay.test/shares/${sid}`)).status).toBe(404);
+    expect(await reg().shareOwner(osid)).toBe(other.space);
+    expect((await me(other.token)).status).toBe(200);
+  });
+
+  it("executeTeardown is idempotent", async () => {
+    const a = await attach();
+    await executeTeardown(env, a.space);
+    await executeTeardown(env, a.space);
+    expect((await me(a.token)).status).toBe(401);
+  });
+});
