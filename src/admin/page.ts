@@ -23,7 +23,7 @@ const a2b = (s) => { s = s.replace(/-/g, "+").replace(/_/g, "/"); s += "=".repea
 function el(tag, props, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
-    if (k === "onclick") e.addEventListener("click", v); else if (k === "class") e.className = v; else e.setAttribute(k, v);
+    if (k === "onclick") e.addEventListener("click", guard(v)); else if (k === "class") e.className = v; else e.setAttribute(k, v);
   }
   for (const kid of kids) e.append(kid);
   return e;
@@ -36,6 +36,13 @@ async function api(method, path, body, headers) {
   });
   if (!res.ok) { const e = new Error("HTTP " + res.status); e.status = res.status; throw e; }
   return res.status === 204 ? null : res.json();
+}
+// Wraps an action: failures are shown, a 401 sends the user back to sign-in.
+function guard(fn) {
+  return async (...a) => {
+    try { await fn(...a); }
+    catch (e) { if (e && e.status === 401) return start(); fail("Failed: " + (e && e.message)); }
+  };
 }
 function fail(msg) { const n = $("msg"); if (n) n.textContent = msg; }
 function fmtBytes(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB"; }
@@ -156,7 +163,7 @@ async function showAdmin() {
 }
 
 async function start() {
-  try { await api("GET", "households"); return showAdmin(); } catch (e) { if (e.status !== 401) { app.textContent = "Error: " + e.message; return; } }
+  try { await api("GET", "households"); await showAdmin(); return; } catch (e) { if (e.status !== 401) { app.textContent = "Error: " + e.message; return; } }
   // Not signed in: which door depends on whether any passkey exists. That is not secret, so /login/options carries it.
   const probe = await api("POST", "login/options");
   showSignIn(!!probe.hasPasskeys);

@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { webauthn } from "../src/admin/passkeys";
@@ -196,5 +196,51 @@ describe("the admin page", () => {
     expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
     const nonce = /script-src 'nonce-([^']+)'/.exec(csp)![1];
     expect(await res.text()).toContain(`nonce="${nonce}"`);
+  });
+});
+
+describe("throttling and edge cases", () => {
+  it("login/options is 429 with Retry-After once one address burns its bucket, and writes no row then", async () => {
+    const frozen = Date.now();
+    await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => frozen));
+    try {
+      const addr = "203.0.113.77";
+      for (let n = 0; n < 20; n++) {
+        expect((await call("POST", "/admin/api/login/options", undefined, { "CF-Connecting-IP": addr })).status).toBe(200);
+      }
+      const rows = () => runInDurableObject(reg(), (_i, s) => s.storage.sql.exec("SELECT COUNT(*) AS n FROM challenges").one().n as number);
+      const before = await rows();
+      const res = await call("POST", "/admin/api/login/options", undefined, { "CF-Connecting-IP": addr });
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+      expect(await rows()).toBe(before);
+      // another address is unaffected
+      expect((await call("POST", "/admin/api/login/options", undefined, { "CF-Connecting-IP": "203.0.113.78" })).status).toBe(200);
+    } finally {
+      await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => Date.now()));
+    }
+  });
+
+  it("register/options is throttled per address too", async () => {
+    const frozen = Date.now();
+    await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => frozen));
+    try {
+      const h = { "X-Setup-Code": SETUP, "CF-Connecting-IP": "203.0.113.90" };
+      for (let n = 0; n < 30; n++) expect((await call("POST", "/admin/api/passkeys/register/options", undefined, h)).status).toBe(200);
+      expect((await call("POST", "/admin/api/passkeys/register/options", undefined, h)).status).toBe(429);
+    } finally {
+      await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => Date.now()));
+    }
+  });
+
+  it("register options exclude already registered credentials", async () => {
+    stubVerifiers();
+    await registerOne("cred-excl");
+    const opts = (await (await call("POST", "/admin/api/passkeys/register/options", undefined, { "X-Setup-Code": SETUP })).json()) as any;
+    expect(opts.excludeCredentials.map((c: any) => c.id)).toContain("cred-excl");
+  });
+
+  it("deleting a passkey with a malformed percent escape is 404, not 500", async () => {
+    expect((await call("DELETE", "/admin/api/passkeys/%E0%A4%A", undefined, { "X-Setup-Code": SETUP })).status).toBe(404);
   });
 });

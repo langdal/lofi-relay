@@ -9,7 +9,8 @@ export async function setupCodeMatches(env: Env, input: string): Promise<boolean
   return timingSafeEqualHex(a, b);
 }
 
-function cookie(req: Request, name: string): string | null {
+/** One cookie's value from the request, or null. */
+export function cookie(req: Request, name: string): string | null {
   for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
     const i = part.indexOf("=");
     if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();

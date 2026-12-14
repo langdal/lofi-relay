@@ -126,6 +126,7 @@ export class Registry extends DurableObject<Env> {
 
   /** Stores a single-use WebAuthn challenge of `kind` ("register" | "login"). Expired ones are swept on the way. */
   putChallenge(challenge: string, kind: string, ttlMs: number): void {
+    this.count("rows", 2);
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM challenges WHERE expires_at <= ?", Date.now());
     sql.exec("INSERT INTO challenges (challenge, kind, expires_at) VALUES (?, ?, ?)", challenge, kind, Date.now() + ttlMs);
@@ -133,6 +134,7 @@ export class Registry extends DurableObject<Env> {
 
   /** True once per challenge: it is deleted whether or not the caller's verification then succeeds. */
   consumeChallenge(challenge: string, kind: string): boolean {
+    this.count("rows", 1);
     const sql = this.ctx.storage.sql;
     const row = sql
       .exec<{ kind: string; expires_at: number }>("SELECT kind, expires_at FROM challenges WHERE challenge = ?", challenge)
@@ -143,6 +145,7 @@ export class Registry extends DurableObject<Env> {
   }
 
   addPasskey(id: string, publicKey: ArrayBuffer, counter: number, name: string): void {
+    this.count("rows", 1);
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO passkeys (id, public_key, counter, name, created_at) VALUES (?, ?, ?, ?, ?)",
       id,
@@ -168,21 +171,25 @@ export class Registry extends DurableObject<Env> {
   }
 
   setPasskeyCounter(id: string, counter: number): void {
+    this.count("rows", 1);
     this.ctx.storage.sql.exec("UPDATE passkeys SET counter = ? WHERE id = ?", counter, id);
   }
 
   /** True if the passkey existed. */
   deletePasskey(id: string): boolean {
+    this.count("rows", 1);
     return this.ctx.storage.sql.exec("DELETE FROM passkeys WHERE id = ?", id).rowsWritten > 0;
   }
 
   createSession(tokenHash: string, ttlMs: number): void {
+    this.count("rows", 2);
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM sessions WHERE expires_at <= ?", Date.now());
     sql.exec("INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)", tokenHash, Date.now() + ttlMs);
   }
 
   deleteSession(tokenHash: string): void {
+    this.count("rows", 1);
     this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash);
   }
 

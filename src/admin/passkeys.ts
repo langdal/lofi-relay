@@ -7,7 +7,7 @@ import {
 import { base64urlToBytes, randomToken, sha256Hex } from "../crypto";
 import type { Env } from "../env";
 import { clientIp, empty, json, tooMany } from "../http";
-import { adminAuth, setupCodeMatches } from "./auth";
+import { adminAuth, cookie, setupCodeMatches } from "./auth";
 
 /** The cryptographic half of WebAuthn, behind a hook so tests can run without a real authenticator. */
 export const webauthn = {
@@ -58,14 +58,6 @@ function sessionCookie(token: string, maxAge: number): string {
   return `lofi_admin=${token}; HttpOnly; Secure; SameSite=Strict; Path=/admin; Max-Age=${maxAge}`;
 }
 
-function cookieValue(req: Request): string | null {
-  for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === "lofi_admin") return part.slice(i + 1).trim();
-  }
-  return null;
-}
-
 /** Passkey registration, login, logout and the passkey list. Null for paths it does not own. */
 export async function handlePasskeys(req: Request, env: Env): Promise<Response | null> {
   const url = new URL(req.url);
@@ -90,6 +82,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
     const ok = await setupCodeOk(req, env, req.headers.get("X-Setup-Code"));
     if (ok !== "ok") return ok;
     const options = await generateRegistrationOptions({
+      excludeCredentials: (await reg.listPasskeys()).map((p) => ({ id: p.id })),
       rpName: RP_NAME,
       rpID,
       userName: "admin",
@@ -128,6 +121,9 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "login/options") {
+    // Unauthenticated and it writes a row: throttle per address, sharing login/verify's bucket.
+    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000);
+    if (!l.ok) return tooMany(l.retryAfterMs);
     const options = await generateAuthenticationOptions({ rpID, userVerification: "required" });
     await reg.putChallenge(options.challenge, "login", CHALLENGE_TTL_MS);
     // Whether any passkey exists decides which form the page shows before sign-in; it is not a secret worth a round trip.
@@ -165,7 +161,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "logout") {
-    const token = cookieValue(req);
+    const token = cookie(req, "lofi_admin");
     if (token) await reg.deleteSession(await sha256Hex(token));
     return empty(204, { "Set-Cookie": sessionCookie("", 0) });
   }
@@ -174,5 +170,12 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   const denied = await adminAuth(req, env);
   if (denied !== "ok") return denied;
   if (m === "GET") return json({ passkeys: await reg.listPasskeys() });
-  return (await reg.deletePasskey(decodeURIComponent(route.slice(9)))) ? empty(204) : empty(404);
+  // Removing a passkey does not end the sessions it created; they expire on their own within 12 h.
+  let id: string;
+  try {
+    id = decodeURIComponent(route.slice(9));
+  } catch {
+    return empty(404);
+  }
+  return (await reg.deletePasskey(id)) ? empty(204) : empty(404);
 }
