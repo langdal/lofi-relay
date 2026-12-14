@@ -1,0 +1,16 @@
+{
+  "name": "lofi-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "REGISTRY", "class_name": "Registry" },
+      { "name": "HOUSEHOLD", "class_name": "Household" },
+      { "name": "SHARE", "class_name": "Share" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Registry", "Household", "Share"] }
+  ]
+}

@@ -1,0 +1,2 @@
+# SETUP_CODE authorises household invites, passkey registration and the admin API (X-Setup-Code). Pick a long random value; it is never spent.
+SETUP_CODE=
