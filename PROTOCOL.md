@@ -31,9 +31,9 @@ differences from the Node relay are collected in section 11.
   tokens are 32 CSPRNG bytes, base64url, unpadded: 43 characters of
   `[A-Za-z0-9_-]`. They are opaque to clients.
 - Only `sha256(utf8(token))` is stored, as lowercase hex.
-- The **setup code** (`SETUP_CODE` secret) is never stored hashed in the
-  database; it is compared as `sha256(input) === sha256(SETUP_CODE)` in
-  constant time. An unset or empty `SETUP_CODE` matches nothing.
+- The **setup code** (`SETUP_CODE` secret) is never written to the database.
+  It is compared as `sha256(input) === sha256(SETUP_CODE)` in constant time.
+  An unset or empty `SETUP_CODE` matches nothing.
 - A device row carries `id` (UUID), `cellar` (the household id; the wire name
   is `cellar`, never `space`), `label` and `shortId`.
   - `label` is `"bootstrap device"` (from `/bootstrap` and
@@ -79,7 +79,7 @@ prefixed with the client address (`CF-Connecting-IP`), never the token.
 | `/recovery/claim` | 5 | `POST /recovery/claim` |
 | `/me` | 60 | `GET /me` |
 | `/blobs` | 600 | every `/blobs/*` method |
-| `admin-setup` | 30 | an admin request that sends `X-Setup-Code` |
+| `admin-setup` | 30 | an admin request that sends `X-Setup-Code`, and `register/verify`'s body `setupCode` |
 | `admin-login` | 20 | `POST /admin/login/options` and `/login/verify` |
 
 2. **The authenticate bucket**: 60 per 60 s per `<ip>:<tag>`, checked before
@@ -399,7 +399,7 @@ request origin.
 
 | route | behaviour |
 |---|---|
-| `GET /admin/api/households` | `{"households":[{id, app, createdAt, lastActivityAt, devices:[{id, shortId, label, createdAt}], recoveryVerifier: boolean, bytes:{records, blobs, shares}}]}`. Never contents. |
+| `GET /admin/api/households` | `{"households":[{id, app, createdAt, lastActivityAt, devices:[{id, shortId, label, createdAt}], recoveryVerifier: boolean, teardownPending: boolean, bytes:{records, blobs, shares}}]}`. Never contents. |
 | `POST /admin/api/household-codes` | **200** `{"code","expiresAt"}` (ms), valid 7 days. |
 | `GET /admin/api/usage` | `{"estimate":true, "day", "requests", "rowsWritten", "limits":{"requests":100000,"rowsWritten":100000,"storageBytes":5368709120}, "storageBytes"}`. The relay's own batched count for the current UTC day; an estimate, not Cloudflare's figure. |
 | `DELETE /admin/api/households/:id` | runs the teardown. **204**; **404** if unknown. |

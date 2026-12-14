@@ -97,7 +97,7 @@ function showSignIn(hasPasskeys) {
     } }, "Sign in with passkey"));
     app.append(el("h2", {}, "Add a passkey"));
   } else {
-    app.append(el("p", {}, "No passkey is registered yet. Enter the setup code from your Cloudflare dashboard to register this device."));
+    app.append(el("p", {}, "No passkey is registered yet. Enter the setup code you chose when you deployed to register this device."));
   }
   app.append(code, name, register, el("p", { id: "msg", class: "err" }));
 }

@@ -1,0 +1,32 @@
+name: Update relay
+
+# Run by hand from the Actions tab of your copy. Brings in the latest lofi-relay;
+# pushing to the default branch makes Cloudflare rebuild and redeploy the relay.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge the latest lofi-relay
+        run: |
+          git config user.name "lofi-relay update"
+          git config user.email "actions@users.noreply.github.com"
+          git fetch https://github.com/langdal/lofi-relay main
+          if git merge --ff-only FETCH_HEAD; then
+            echo "Fast-forwarded."
+          elif git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            echo "Already up to date."
+          else
+            # First run on a copy made by the Deploy button: histories are unrelated.
+            git merge --no-edit --allow-unrelated-histories FETCH_HEAD
+          fi
+      - name: Push
+        run: git push origin HEAD

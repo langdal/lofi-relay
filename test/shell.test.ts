@@ -140,3 +140,26 @@ describe("readBody", () => {
     expect((await readBody(new Request("https://relay.test/x", { method: "POST" }))) as Uint8Array).toHaveLength(0);
   });
 });
+
+describe("thrown errors", () => {
+  it("answers 500 with an empty body and CORS headers when a route throws", async () => {
+    const { default: worker } = await import("../src/index");
+    const broken = {
+      ...env,
+      REGISTRY: {
+        get() {
+          throw new Error("boom");
+        },
+        idFromName: () => ({}),
+      },
+    } as unknown as Env;
+    const res = await worker.fetch(
+      new Request("https://relay.test/bootstrap", { method: "POST", body: "{}", headers: { Origin: ORIGIN } }),
+      broken,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(500);
+    expect(await res.text()).toBe("");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
+  });
+});

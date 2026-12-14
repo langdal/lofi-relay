@@ -17,10 +17,11 @@ accounts.
 
 1. **Create a GitHub account** at <https://github.com/signup> if you do not
    have one. GitHub is only where the relay's files are kept; Cloudflare copies
-   them into your own account.
+   them into your own GitHub account.
 2. **Create a Cloudflare account** at <https://dash.cloudflare.com/sign-up> if
    you do not have one. The free plan is enough; you should not need to enter a
-   payment card.
+   payment card. Cloudflare will ask you to verify your email address (open the
+   message it sends and press the link) before you can continue.
 3. **Press the "Deploy to Cloudflare" button** above. Cloudflare asks you to
    connect your GitHub account and to confirm. Accept the defaults.
 4. **Choose a setup code.** The deploy form asks for `SETUP_CODE`. Make up a
@@ -31,7 +32,8 @@ accounts.
 6. **Copy your relay's address.** It looks like
    `https://lofi-relay.<your-name>.workers.dev`. You will find it on the
    Cloudflare page that opens when the deploy is done (under Workers & Pages,
-   then lofi-relay).
+   then lofi-relay). A brand-new Cloudflare account may first be asked to pick a
+   `workers.dev` subdomain name; the name you choose becomes part of the address.
 7. **Open the admin page.** Add `/admin` to the address, for example
    `https://lofi-relay.<your-name>.workers.dev/admin`.
 8. **Register a passkey.** Enter your setup code, give this device a name, and
@@ -80,19 +82,29 @@ Changing the setup code does not touch anyone's data or devices.
 
 ## Updating
 
-Cloudflare copied the relay into a repository on your own GitHub account when
-you deployed. To update it, open that repository on GitHub, press **Sync
-fork** (or **Fetch upstream**) and then **Update branch**. Cloudflare deploys
-the new version by itself. Updating keeps all your data.
+The deploy button puts a copy of the relay in your own GitHub account. To bring
+in a newer version, open that copy on GitHub, choose **Actions**, pick **Update
+relay** in the list on the left and press **Run workflow**. The relay rebuilds
+itself in a minute or two and your data stays. GitHub may ask you to enable
+Actions on your copy the first time; press the green button to allow it.
 
-## Export, and restoring onto your own computer
+## If Cloudflare is gone: export and restore (technical)
 
-On the admin page every household has an **Export** link. It downloads a single
-`.tar` file with the household's data, still encrypted. The file holds no
-passwords or device keys, so each device signs back in with the recovery code
-afterwards. To load it into a relay you run yourself, follow the relay
-instructions in the Vinsamling project (the home-collection repository), which
-cover importing an export into the Node relay it provides.
+This is the worst case, for when the Cloudflare account itself is lost. In
+every other case the way back is the recovery code against the live relay.
+
+On the admin page every household has an **Export** link. It downloads one
+`.tar` file with the household's data, still encrypted, and no passwords or
+device keys. To load it into a relay you run yourself you need a computer with
+Node 22 and a checkout of the home-collection repository (the project that
+Vinsamling and Prepper live in), whose Node relay is gaining an importer:
+
+1. Download the export from the admin page.
+2. In the checkout, run `npm start -w prepper-relay -- import <archive.tar>`
+   (for the wine app, `wines-relay` instead of `prepper-relay`).
+3. Start that relay.
+4. Run `recover --space <id>` to get a recovery link.
+5. Open the link and type the recovery code.
 
 ## For developers
 

@@ -38,7 +38,13 @@ export default {
       const declared = Number(req.headers.get("Content-Length"));
       if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return finish(empty(413));
     }
-    const res = await route(req, env);
+    let res: Response;
+    try {
+      res = await route(req, env);
+    } catch {
+      // PROTOCOL 0.4: a thrown error is a 500 with an empty body (and the usual CORS headers).
+      res = empty(500);
+    }
     // A 101 carries the socket; rebuilding it for CORS would drop it (and browsers send no CORS preflight for WebSockets).
     return res.status === 101 ? res : finish(res);
   },
