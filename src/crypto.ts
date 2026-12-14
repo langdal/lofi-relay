@@ -17,6 +17,11 @@ export function randomToken(): string {
   return toBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/** 24 CSPRNG bytes, base64url unpadded (32 chars): a share id. */
+export function randomShareId(): string {
+  return toBase64url(crypto.getRandomValues(new Uint8Array(24)));
+}
+
 /** Lowercase hex sha256 of the UTF-8 text. */
 export async function sha256Hex(text: string): Promise<string> {
   return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));

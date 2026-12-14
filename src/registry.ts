@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { randomShortId, randomToken, sha256Hex } from "./crypto";
+import { randomShareId, randomShortId, randomToken, sha256Hex } from "./crypto";
 import type { Env } from "./env";
 import { TokenBuckets } from "./rateLimit";
 
@@ -43,6 +43,9 @@ export class Registry extends DurableObject<Env> {
     sql.exec(`CREATE TABLE IF NOT EXISTS households (
       id TEXT PRIMARY KEY, app TEXT NOT NULL, encrypted INTEGER NOT NULL,
       created_at TEXT NOT NULL, last_activity_at TEXT, recovery_verifier TEXT UNIQUE)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS shares (
+      id TEXT PRIMARY KEY, space TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS shares_space ON shares (space)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS teardowns (
       space TEXT PRIMARY KEY, proposed_at TEXT NOT NULL,
       proposed_by_short_id TEXT NOT NULL, proposed_by_label TEXT NOT NULL)`);
@@ -196,6 +199,38 @@ export class Registry extends DurableObject<Env> {
       new Date(now).toISOString(),
       space,
     );
+  }
+
+  /** PROTOCOL §5: 24 CSPRNG bytes, base64url, so 32 characters. */
+  createShare(space: string): string {
+    const id = randomShareId();
+    this.ctx.storage.sql.exec("INSERT INTO shares (id, space, bytes, created_at) VALUES (?, ?, 0, ?)", id, space, Date.now());
+    return id;
+  }
+
+  shareOwner(id: string): string | null {
+    const r = this.ctx.storage.sql.exec<{ space: string }>("SELECT space FROM shares WHERE id = ?", id).toArray()[0];
+    return r ? r.space : null;
+  }
+
+  addShareBytes(id: string, n: number): void {
+    this.ctx.storage.sql.exec("UPDATE shares SET bytes = bytes + ? WHERE id = ?", n, id);
+  }
+
+  /** Deleting the row is what gives the share's bytes back to the quota. */
+  dropShare(id: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM shares WHERE id = ?", id);
+  }
+
+  sharesOf(space: string): string[] {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM shares WHERE space = ?", space)
+      .toArray()
+      .map((r) => r.id);
+  }
+
+  shareBytes(space: string): number {
+    return this.ctx.storage.sql.exec<{ n: number }>("SELECT COALESCE(SUM(bytes), 0) AS n FROM shares WHERE space = ?", space).one().n;
   }
 
   private addDevice(space: string, tokenHash: string, label: string): void {

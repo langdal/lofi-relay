@@ -1,0 +1,64 @@
+import type { Env } from "../env";
+import { empty, json, readBody } from "../http";
+import { householdUsage, quotaBytes, quotaRefusal, shareTtlMs } from "../quota";
+import { authed } from "./membership";
+
+const SHARE_ID = /^[A-Za-z0-9_-]{32,64}$/;
+const BLOB_NAME = /^[0-9a-f]{64}$/;
+const octets = (b: Uint8Array) => new Response(b, { headers: { "Content-Type": "application/octet-stream" } });
+
+/** Routes of PROTOCOL §5 (shares). Returns null when the path is not one of them. */
+export async function handleShares(req: Request, env: Env): Promise<Response | null> {
+  const { pathname } = new URL(req.url);
+  if (pathname !== "/shares" && !pathname.startsWith("/shares/")) return null;
+  const m = req.method;
+  const [id, section, blobName] = (pathname === "/shares" ? "" : pathname.slice("/shares/".length)).split("/");
+  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const shareOf = (sid: string) => env.SHARE.get(env.SHARE.idFromName(sid));
+
+  if (m === "POST" && pathname === "/shares") {
+    const a = await authed(req, reg, "/shares");
+    if ("response" in a) return a.response;
+    const sid = await reg.createShare(a.ok.space);
+    await shareOf(sid).init(a.ok.space, shareTtlMs(env), sid);
+    return json({ id: sid }, 201);
+  }
+
+  // Public reads never consume; a badly shaped or unregistered id never reaches a Share object.
+  if (m === "GET" && id && (!section || (section === "blobs" && blobName))) {
+    if (!SHARE_ID.test(id) || (section && !BLOB_NAME.test(blobName!)) || (await reg.shareOwner(id)) === null) return empty(404);
+    const bytes = section ? await shareOf(id).getBlob(blobName!) : await shareOf(id).getPayload();
+    return bytes ? octets(bytes) : empty(404);
+  }
+
+  // Always 204: the ack may be retried and "already gone" is the outcome it wanted.
+  if (m === "POST" && id && section === "ack") {
+    if (SHARE_ID.test(id) && (await reg.shareOwner(id)) !== null) {
+      await shareOf(id).wipe();
+      await reg.dropShare(id);
+    }
+    return empty(204);
+  }
+
+  if (m === "PUT" && id) {
+    const a = await authed(req, reg, "/shares");
+    if ("response" in a) return a.response;
+    if (!SHARE_ID.test(id) || (await reg.shareOwner(id)) !== a.ok.space) return empty(404);
+    const body = await readBody(req);
+    if (body === "too-large") return empty(413);
+    const used = await householdUsage(env, a.ok.space);
+    const max = quotaBytes(env);
+    if (used + body.byteLength > max) return quotaRefusal(used, max);
+    if (section === "blobs" && blobName) {
+      if (!BLOB_NAME.test(blobName)) return empty(400);
+      await shareOf(id).putBlob(blobName, body);
+    } else {
+      await shareOf(id).putPayload(body);
+    }
+    // Counted even when the write overwrites, as the Node relay does.
+    await reg.addShareBytes(id, body.byteLength);
+    return empty(204);
+  }
+
+  return empty(404);
+}

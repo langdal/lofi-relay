@@ -1,0 +1,146 @@
+import { SELF, env, runDurableObjectAlarm } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { quotaBytes, shareTtlMs } from "../src/quota";
+import { attach, ip } from "./helpers";
+
+const hex = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+function call(method: string, path: string, token: string | null, body?: Uint8Array, e: typeof env = env, addr = ip()) {
+  const req = new Request(`https://relay.test${path}`, {
+    method,
+    body,
+    headers: { "CF-Connecting-IP": addr, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  return e === env ? SELF.fetch(req) : worker.fetch(req, e, {} as ExecutionContext);
+}
+
+async function create(token: string, e: typeof env = env): Promise<string> {
+  const res = await call("POST", "/shares", token, undefined, e);
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { id: string }).id;
+}
+
+const bytes = (n: number, fill = 7) => new Uint8Array(n).fill(fill);
+const text = async (r: Response) => [...new Uint8Array(await r.arrayBuffer())];
+
+describe("shares", () => {
+  it("full lifecycle: create, upload, public read, ack, gone", async () => {
+    const { token } = await attach();
+    const id = await create(token);
+    expect(id).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    const h = hex();
+    expect((await call("PUT", `/shares/${id}`, token, new Uint8Array([1, 2, 3]))).status).toBe(204);
+    expect((await call("PUT", `/shares/${id}/blobs/${h}`, token, new Uint8Array([9, 8]))).status).toBe(204);
+    const p = await call("GET", `/shares/${id}`, null);
+    expect(p.status).toBe(200);
+    expect(p.headers.get("content-type")).toBe("application/octet-stream");
+    expect(await text(p)).toEqual([1, 2, 3]);
+    expect(await text(await call("GET", `/shares/${id}/blobs/${h}`, null))).toEqual([9, 8]);
+    expect((await call("GET", `/shares/${id}`, null)).status).toBe(200); // idempotent
+    expect((await call("POST", `/shares/${id}/ack`, null)).status).toBe(204);
+    expect((await call("GET", `/shares/${id}`, null)).status).toBe(404);
+    expect((await call("GET", `/shares/${id}/blobs/${h}`, null)).status).toBe(404);
+    expect((await call("POST", `/shares/${id}/ack`, null)).status).toBe(204);
+  });
+
+  it("is 404 before a payload exists, and for unknown, malformed and missing blobs", async () => {
+    const { token } = await attach();
+    const id = await create(token);
+    expect((await call("GET", `/shares/${id}`, null)).status).toBe(404);
+    expect((await call("GET", `/shares/${"a".repeat(32)}`, null)).status).toBe(404);
+    expect((await call("GET", "/shares/short", null)).status).toBe(404);
+    expect((await call("GET", `/shares/${id}/blobs/${hex()}`, null)).status).toBe(404);
+    expect((await call("GET", `/shares/${id}/foo`, null)).status).toBe(404);
+  });
+
+  it("needs a token to create or upload; another household's token gets 404", async () => {
+    const a = await attach();
+    const b = await attach();
+    expect((await call("POST", "/shares", null)).status).toBe(401);
+    const id = await create(a.token);
+    expect((await call("PUT", `/shares/${id}`, null, bytes(3))).status).toBe(401);
+    expect((await call("PUT", `/shares/${id}`, b.token, bytes(3))).status).toBe(404);
+    expect((await call("PUT", `/shares/${"b".repeat(32)}`, a.token, bytes(3))).status).toBe(404);
+    expect((await call("GET", `/shares/${id}`, null)).status).toBe(404);
+  });
+
+  it("ack of a bogus id is 204", async () => {
+    expect((await call("POST", "/shares/nope/ack", null)).status).toBe(204);
+    expect((await call("POST", `/shares/${"c".repeat(40)}/ack`, null)).status).toBe(204);
+  });
+
+  it("PUT quirks: other sections are a payload upload; a bad blob name is 400, after the quota check", async () => {
+    const { token } = await attach();
+    const id = await create(token);
+    expect((await call("PUT", `/shares/${id}/foo`, token, new Uint8Array([4]))).status).toBe(204);
+    expect(await text(await call("GET", `/shares/${id}`, null))).toEqual([4]);
+    expect((await call("PUT", `/shares/${id}/blobs`, token, new Uint8Array([5]))).status).toBe(204);
+    expect(await text(await call("GET", `/shares/${id}`, null))).toEqual([5]);
+    expect((await call("PUT", `/shares/${id}/blobs/nothex`, token, bytes(1))).status).toBe(400);
+    const small = { ...env, QUOTA_BYTES: "10" } as typeof env;
+    expect((await call("PUT", `/shares/${id}/blobs/nothex`, token, bytes(50), small)).status).toBe(413);
+  });
+
+  it("round-trips a 3 MiB payload through chunking", async () => {
+    const { token } = await attach();
+    const id = await create(token);
+    const big = Uint8Array.from({ length: 3 * 1024 * 1024 }, (_, i) => (i * 31 + (i >> 8)) & 255);
+    expect((await call("PUT", `/shares/${id}`, token, big)).status).toBe(204);
+    const got = new Uint8Array(await (await call("GET", `/shares/${id}`, null)).arrayBuffer());
+    expect(got.byteLength).toBe(big.byteLength);
+    expect(got.every((b, i) => b === big[i])).toBe(true);
+  });
+
+  it("expiry: the alarm wipes the share and the registry row", async () => {
+    const { token, space } = await attach();
+    const id = await create(token);
+    await call("PUT", `/shares/${id}`, token, bytes(5));
+    const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+    expect(await reg.sharesOf(space)).toEqual([id]);
+    expect(await runDurableObjectAlarm(env.SHARE.get(env.SHARE.idFromName(id)))).toBe(true);
+    expect((await call("GET", `/shares/${id}`, null)).status).toBe(404);
+    expect(await reg.sharesOf(space)).toEqual([]);
+    expect(await reg.shareOwner(id)).toBeNull();
+    expect(await reg.shareBytes(space)).toBe(0);
+  });
+
+  it("SHARE_TTL_MS sets the alarm", async () => {
+    const { token } = await attach();
+    const short = { ...env, SHARE_TTL_MS: "1" } as typeof env;
+    const id = await create(token, short);
+    const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+    // The 1 ms alarm fires by itself; wait for it to drop the row.
+    for (let i = 0; i < 100 && (await reg.shareOwner(id)) !== null; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(await reg.shareOwner(id)).toBeNull();
+  });
+
+  it("share bytes count against the quota, and ack gives them back", async () => {
+    const small = { ...env, QUOTA_BYTES: "1000" } as typeof env;
+    const { token } = await attach();
+    const id = await create(token, small);
+    expect((await call("PUT", `/shares/${id}`, token, bytes(600), small)).status).toBe(204);
+    const res = await call("PUT", `/shares/${id}/blobs/${hex()}`, token, bytes(500), small);
+    expect(res.status).toBe(413);
+    expect(res.headers.get("x-cellar-quota-bytes")).toBe("400");
+    expect(await res.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":1000}');
+    await call("POST", `/shares/${id}/ack`, null);
+    const id2 = await create(token, small);
+    expect((await call("PUT", `/shares/${id2}`, token, bytes(900), small)).status).toBe(204);
+  });
+
+  it("share routes answer CORS like the rest", async () => {
+    const res = await SELF.fetch("https://relay.test/shares/nope", { headers: { Origin: "https://app.test" } });
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://app.test");
+  });
+});
+
+describe("numeric vars", () => {
+  it("treat empty and whitespace-only as unset", () => {
+    expect(quotaBytes({ QUOTA_BYTES: "" } as typeof env)).toBe(524_288_000);
+    expect(quotaBytes({ QUOTA_BYTES: "  " } as typeof env)).toBe(524_288_000);
+    expect(quotaBytes({ QUOTA_BYTES: "0" } as typeof env)).toBe(0);
+    expect(shareTtlMs({ SHARE_TTL_MS: " " } as typeof env)).toBe(7 * 24 * 3600_000);
+    expect(shareTtlMs({ SHARE_TTL_MS: "5" } as typeof env)).toBe(5);
+  });
+});
