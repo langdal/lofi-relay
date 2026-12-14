@@ -23,5 +23,12 @@
     "typescript": "~5.9.0",
     "vitest": "~4.1.0",
     "wrangler": "^4.50.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SETUP_CODE": {
+        "description": "A long secret code you choose and write down. It lets you open the admin page and make household codes. Never share it."
+      }
+    }
   }
 }
