@@ -113,3 +113,16 @@ describe("bell", () => {
     expect(msgs).toHaveLength(0);
   });
 });
+
+describe("bell client messages", () => {
+  it("a text message from the client does not break a later ring", async () => {
+    const { space, token } = await attach();
+    const { ws, msgs } = await open(`prepper.token.${token}`);
+    ws.send("hello");
+    await settle();
+    expect((await put(token, rid())).status).toBe(200);
+    await settle();
+    expect(msgs).toHaveLength(1);
+    void space;
+  });
+});

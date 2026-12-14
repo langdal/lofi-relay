@@ -8,6 +8,8 @@ export class Household extends DurableObject<Env> {
     ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, version INTEGER NOT NULL, size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS record_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
+      CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS blob_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
     `);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -75,5 +77,44 @@ export class Household extends DurableObject<Env> {
 
   recordBytes(): number {
     return (this.ctx.storage.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM records").one() as { n: number }).n;
+  }
+
+  hasBlob(hash: string): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0;
+  }
+
+  getBlob(hash: string): Uint8Array | null {
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() =>
+      sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0
+        ? (readChunks(sql, "blob_chunks", hash) ?? new Uint8Array(0))
+        : null,
+    );
+  }
+
+  /** Write-once: an existing hash is never overwritten (PROTOCOL §4). */
+  putBlob(hash: string, bytes: Uint8Array): "stored" | "exists" {
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      if (sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0) return "exists";
+      writeChunks(sql, "blob_chunks", hash, bytes);
+      sql.exec("INSERT INTO blobs (hash, size) VALUES (?, ?)", hash, bytes.byteLength);
+      return "stored";
+    });
+  }
+
+  blobBytes(): number {
+    return (this.ctx.storage.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM blobs").one() as { n: number }).n;
+  }
+
+  /** A client message is never expected; accepting it keeps a hibernated socket from throwing. */
+  webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {}
+
+  webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // already closed, or a code that may not be echoed
+    }
   }
 }
