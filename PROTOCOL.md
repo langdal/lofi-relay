@@ -243,9 +243,11 @@ same size always fits, and a version mismatch is still **412** first.
   time it is seen.
 - Not a WebSocket upgrade, or a method other than GET: **426**. No matching
   entry, a malformed token (checked before any Durable Object call) or an
-  unknown token: **401**. Household missing: **409**. The
-  household already has 50 open sockets: **429** (no `Retry-After`; a socket
-  must close first).
+  unknown token: **401**. Household missing: **409**. A household
+  keeps at most 50 open sockets: an upgrade at the cap is accepted and the
+  household's oldest socket is closed with **1013** (a refusal would make the
+  client retry every 5 s, and the oldest is most likely a phone that left
+  without closing).
 - Server to client: text frames `{"id": "<record id>", "version": <int>}`,
   sent to **every** open socket of the household (including the writer's own),
   after each accepted record PUT. The client never sends anything: the text

@@ -14,6 +14,8 @@ export type RecordWrite = { ok: boolean; version: number } | { overQuota: number
 const MAX_SOCKETS = 50;
 
 export class Household extends DurableObject<Env> {
+  private accepted = 0;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.initSchema();
@@ -29,11 +31,29 @@ export class Household extends DurableObject<Env> {
     `);
   }
 
-  /** The bell (PROTOCOL §3). Sockets live in the hibernation API, never in memory. At most MAX_SOCKETS per household (429). */
+  /**
+   * The bell (PROTOCOL §3). Sockets live in the hibernation API, never in memory. At MAX_SOCKETS open
+   * sockets the oldest is closed with 1013 to make room: a refusal would make the app retry every
+   * 5 s forever, and the oldest is likely a phone that left without closing.
+   */
   override fetch(_req: Request): Response {
-    if (this.ctx.getWebSockets().length >= MAX_SOCKETS) return new Response(null, { status: 429 });
+    // getWebSockets() has no documented order, so each socket carries when it was accepted.
+    const accepted = (ws: WebSocket) => (ws.deserializeAttachment() as { at: number; n: number } | null) ?? { at: 0, n: 0 };
+    const live = this.ctx
+      .getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.OPEN)
+      .sort((a, b) => accepted(a).at - accepted(b).at || accepted(a).n - accepted(b).n);
+    for (const ws of live.slice(0, Math.max(0, live.length - MAX_SOCKETS + 1))) {
+      try {
+        ws.close(1013, "too many sockets");
+      } catch {
+        // already closing
+      }
+    }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
+    // `n` orders sockets accepted in the same millisecond (it restarts after hibernation, where `at` already differs).
+    pair[1].serializeAttachment({ at: Date.now(), n: this.accepted++ });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 

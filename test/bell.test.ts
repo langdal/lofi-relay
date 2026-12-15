@@ -1,4 +1,4 @@
-import { SELF, env, evictAllDurableObjects } from "cloudflare:test";
+import { SELF, env, evictAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { parseBellProtocol } from "../src/routes/bell";
 import { attach, ip, post, SETUP } from "./helpers";
@@ -143,12 +143,30 @@ describe("bell client messages", () => {
 });
 
 describe("bell socket cap", () => {
-  it("a household holds at most 50 sockets: the 51st upgrade is 429", async () => {
-    const { token } = await attach();
+  // Was "the 51st upgrade is 429". The app reconnects every 5 s after any close or refusal, so a
+  // refusal became a request storm, and half-open sockets of departed phones could fill the cap.
+  // The 51st now connects and the oldest socket is closed with 1013 instead.
+  it("a household holds at most 50 sockets: the 51st connects and the oldest is closed with 1013", async () => {
+    const { space, token } = await attach();
     const opened: WebSocket[] = [];
-    for (let i = 0; i < 50; i++) opened.push((await open(`prepper.token.${token}`)).ws);
-    const res = await upgrade(`prepper.token.${token}`);
-    expect(res.status).toBe(429);
+    const codes: (number | null)[] = [];
+    for (let i = 0; i < 50; i++) {
+      const ws = (await open(`prepper.token.${token}`)).ws;
+      const at = opened.push(ws) - 1;
+      codes.push(null);
+      ws.addEventListener("close", (e) => void (codes[at] = e.code));
+    }
+    const newest = await open(`prepper.token.${token}`);
+    await settle();
+    expect(codes.filter((c) => c !== null)).toEqual([1013]);
+    expect(codes[0]).toBe(1013);
+    const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
+    const live = await runInDurableObject(hh, (_i, state) => state.getWebSockets().filter((w) => w.readyState === WebSocket.OPEN).length);
+    expect(live).toBe(50);
+    const id = rid();
+    await put(token, id);
+    await settle();
+    expect(newest.msgs.map((m) => JSON.parse(m))).toEqual([{ id, version: 1 }]);
     // Another household is unaffected.
     const other = await attach();
     await open(`prepper.token.${other.token}`);
