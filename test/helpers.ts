@@ -1,7 +1,7 @@
 import { expect } from "vitest";
 import { SELF } from "cloudflare:test";
 
-export const SETUP = "test-setup-code";
+export const SETUP = "test-setup-code-long";
 let n = 0;
 export const ip = () => `10.1.${Math.floor(++n / 250)}.${n % 250}`;
 

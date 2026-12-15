@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-const SETUP = "test-setup-code";
+const SETUP = "test-setup-code-long";
 let n = 0;
 const ip = () => `10.0.${Math.floor(++n / 250)}.${n % 250}`;
 

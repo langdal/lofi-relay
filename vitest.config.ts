@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
-      miniflare: { bindings: { SETUP_CODE: "test-setup-code" } },
+      miniflare: { bindings: { SETUP_CODE: "test-setup-code-long" } },
     }),
   ],
 });

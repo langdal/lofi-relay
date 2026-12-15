@@ -35,6 +35,18 @@ describe("admin auth", () => {
     }
   });
 
+  it("a SETUP_CODE shorter than 16 characters (after trim) matches nothing, not even itself; 16 works", async () => {
+    const { setupCodeMatches } = await import("../src/admin/auth");
+    const with_ = (code: string) => ({ ...env, SETUP_CODE: code }) as typeof env;
+    for (const code of ["short", "a".repeat(15), ` ${"b".repeat(15)} `]) {
+      expect(await setupCodeMatches(with_(code), code)).toBe(false);
+      expect(await setupCodeMatches(with_(code), code.trim())).toBe(false);
+    }
+    const sixteen = "c".repeat(16);
+    expect(await setupCodeMatches(with_(sixteen), sixteen)).toBe(true);
+    expect(await setupCodeMatches(with_(sixteen), "c".repeat(15))).toBe(false);
+  });
+
   it("/household-invite is 401 for an empty secret, also when SETUP_CODE itself is empty", async () => {
     expect((await post("/household-invite", { secret: "" })).status).toBe(401);
     const { default: worker } = await import("../src/index");

@@ -12,7 +12,7 @@ test("register a passkey, sign out and in again, make a household code and see t
   await page.fill("#setup-code", "wrong-code");
   await page.click("#register");
   await expect(page.locator("#msg")).toHaveText("Wrong setup code.");
-  await page.fill("#setup-code", "e2e-setup");
+  await page.fill("#setup-code", "e2e-setup-code-long");
   await page.click("#register");
   await expect(page.getByRole("heading", { name: "Households" })).toBeVisible();
 

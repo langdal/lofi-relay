@@ -25,8 +25,9 @@ accounts.
 3. **Press the "Deploy to Cloudflare" button** above. Cloudflare asks you to
    connect your GitHub account and to confirm. Accept the defaults.
 4. **Choose a setup code.** The deploy form should ask for `SETUP_CODE`. Make
-   up a long code (a sentence of several unrelated words works well, or ten or
-   more random characters) and **write it down**. It is the key to your relay's
+   up a long code of **at least 16 characters** (a sentence of several
+   unrelated words works well) and **write it down**; a shorter code is
+   refused just like the placeholder. It is the key to your relay's
    admin page. You can type it into the form again later but you cannot read it
    back. If the form shows `replace-with-your-own-long-code`, replace it: the
    relay refuses that code. If the form does not ask at all, carry on and set
@@ -100,7 +101,8 @@ To set the code:
 2. Go to **Workers & Pages**, then **lofi-relay**, then **Settings**, then
    **Variables and Secrets**.
 3. Press **Add**, choose the type **Secret**, name it `SETUP_CODE`, enter your
-   code (write it down) and press **Deploy**.
+   code of at least 16 characters (write it down) and press **Deploy**. A
+   shorter code keeps the relay locked.
 4. Carry on with step 7 above.
 
 ## If you are locked out of the admin page
@@ -110,7 +112,8 @@ Lost your passkeys? Change the setup code and register a new passkey with it:
 1. Open <https://dash.cloudflare.com> and sign in.
 2. Go to **Workers & Pages**, then **lofi-relay**, then **Settings**, then
    **Variables and Secrets**.
-3. Edit `SETUP_CODE`, enter a new code (write it down) and save.
+3. Edit `SETUP_CODE`, enter a new code of at least 16 characters (write it
+   down) and save.
 4. Open `/admin` again, enter the new code, and register a new passkey.
 
 Changing the setup code does not touch anyone's data or devices.

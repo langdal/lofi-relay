@@ -33,7 +33,7 @@ differences from the Node relay are collected in section 11.
 - Only `sha256(utf8(token))` is stored, as lowercase hex.
 - The **setup code** (`SETUP_CODE` secret) is never written to the database.
   It is compared as `sha256(input) === sha256(SETUP_CODE)` in constant time.
-  An unset or empty `SETUP_CODE`, or one still set to `.dev.vars.example`'s placeholder `replace-with-your-own-long-code`, matches nothing.
+  An unset or empty `SETUP_CODE`, one shorter than 16 characters (after trimming), or one still set to `.dev.vars.example`'s placeholder `replace-with-your-own-long-code`, matches nothing: the relay stays locked.
 - A device row carries `id` (UUID), `cellar` (the household id; the wire name
   is `cellar`, never `space`), `label` and `shortId`.
   - `label` is `"bootstrap device"` (from `/bootstrap` and

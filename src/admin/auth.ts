@@ -6,14 +6,17 @@ import { clientIp, empty, tooMany } from "../http";
 /** `.dev.vars.example`'s value. The Deploy page may pre-fill it, so a relay deployed with it unchanged stays locked. */
 export const SETUP_CODE_PLACEHOLDER = "replace-with-your-own-long-code";
 
+/** A shorter configured code is treated like the placeholder: it guards admin and household creation, so it must not be guessable. */
+export const SETUP_CODE_MIN_LENGTH = 16;
+
 /**
- * True when `input` is the setup code. An empty or unset SETUP_CODE, or one still set to the placeholder,
- * matches nothing, not even an empty input or the placeholder itself.
+ * True when `input` is the setup code. An empty or unset SETUP_CODE, one still set to the placeholder,
+ * or one shorter than SETUP_CODE_MIN_LENGTH (after trim) matches nothing, not even itself.
  */
 export async function setupCodeMatches(env: Env, input: string): Promise<boolean> {
   if (typeof env.SETUP_CODE !== "string") return false;
   const configured = env.SETUP_CODE.trim();
-  if (configured === "" || configured === SETUP_CODE_PLACEHOLDER) return false;
+  if (configured.length < SETUP_CODE_MIN_LENGTH || configured === SETUP_CODE_PLACEHOLDER) return false;
   const [a, b] = await Promise.all([sha256Hex(input), sha256Hex(env.SETUP_CODE)]);
   return timingSafeEqualHex(a, b);
 }
