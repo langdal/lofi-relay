@@ -536,7 +536,7 @@ export class Registry extends DurableObject<Env> {
     return status;
   }
 
-  /** Admin (Task 9): forgets the household's verifier. */
+  /** Admin: forgets the household's verifier. */
   clearVerifier(space: string): void {
     this.count("rows", 1);
     this.ctx.storage.sql.exec("UPDATE households SET recovery_verifier = NULL WHERE id = ?", space);

@@ -4,7 +4,7 @@ import type { Env } from "./env";
  * Every Durable Object call one Worker request makes. Cloudflare bills each stub call as a
  * Durable Object request, so the usage estimate counts calls, not app requests.
  *
- * The request's first Registry call (`access`, `authenticate` or `limit`) is told how many calls
+ * The request's first Registry call (`access` or `limit`) is told how many calls
  * the route makes on its success path and counts them all at once (`prepay`). Whatever a route
  * makes beyond that (a teardown's shares, the admin list's households) is reported by the Worker
  * once the route returns, in one more Registry call that counts itself too. A route refused early

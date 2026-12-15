@@ -21,7 +21,7 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   if (!BLOB_ID.test(id)) return empty(400);
 
   const reg = registryOf(env);
-  // The /blobs bucket (429) comes before the token (401), as before the calls were merged.
+  // The /blobs bucket (429) comes before the token (401).
   // Calls on success: this one, the Household's, and for a PUT the rows count.
   const auth = await reg.access({
     token,

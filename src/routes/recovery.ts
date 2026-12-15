@@ -10,7 +10,7 @@ function keyBytes(v: unknown): Uint8Array | null {
   return b !== null && b.length === 32 ? b : null;
 }
 
-/** Recovery (PROTOCOL addendum, Task 8) and `/capabilities` (PROTOCOL §8, encrypted-only). */
+/** Recovery (PROTOCOL addendum) and `/capabilities` (PROTOCOL §8, encrypted-only). */
 export async function handleRecovery(req: Request, env: Env): Promise<Response | null> {
   const { pathname } = new URL(req.url);
   const m = req.method;

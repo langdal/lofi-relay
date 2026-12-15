@@ -24,7 +24,7 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   const isPut = m === "PUT";
   // Calls on success: this one, the Household's read or write, and for a PUT the rows count.
   // Every household row on this relay is encrypted; no row means no encrypted space (409).
-  // A dedicated /crypt bucket (429, like /blobs), not the 60/min authenticate bucket (401): one launch
+  // A dedicated /crypt bucket (429, like /blobs), not the 60/min `bucket` (401): one launch
   // of a few dozen wines is ~35 requests, a household's phones share an address, and a 401 here made
   // the app take the relay for empty and stop pushing until its next start.
   const a = await reg.access({

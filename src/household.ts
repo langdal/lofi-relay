@@ -174,7 +174,7 @@ export class Household extends DurableObject<Env> {
   }
 
   /**
-   * Export (Task 9): the item after `cursor` (null starts), records first then blobs, each in id order.
+   * Export: the item after `cursor` (null starts), records first then blobs, each in id order.
    * One item per call so the caller's memory is bounded by the largest single value.
    */
   exportNext(cursor: string | null): ExportItem | null {
