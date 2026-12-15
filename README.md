@@ -85,8 +85,13 @@ Changing the setup code does not touch anyone's data or devices.
 The deploy button puts a copy of the relay in your own GitHub account. To bring
 in a newer version, open that copy on GitHub, choose **Actions**, pick **Update
 relay** in the list on the left and press **Run workflow**. The relay rebuilds
-itself in a minute or two and your data stays. GitHub may ask you to enable
-Actions on your copy the first time; press the green button to allow it.
+itself in a minute or two. GitHub may ask you to enable Actions on your copy
+the first time; press the green button to allow it.
+
+The update replaces the relay's code with the latest version. Any edits you made
+to your copy's files are overwritten. Your data is not touched. In the rare case
+that the update workflow itself changes, the release notes will say so and you
+copy that file by hand.
 
 ## If Cloudflare is gone: export and restore (technical)
 

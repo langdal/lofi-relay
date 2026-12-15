@@ -1,7 +1,7 @@
 name: Update relay
 
-# Run by hand from the Actions tab of your copy. Brings in the latest lofi-relay;
-# pushing to the default branch makes Cloudflare rebuild and redeploy the relay.
+# Run by hand from the Actions tab of your copy. Replaces the relay's code with the
+# latest lofi-relay; pushing to the default branch makes Cloudflare rebuild and redeploy.
 on:
   workflow_dispatch:
 
@@ -15,18 +15,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Merge the latest lofi-relay
+      - name: Mirror the latest lofi-relay
         run: |
           git config user.name "lofi-relay update"
           git config user.email "actions@users.noreply.github.com"
           git fetch https://github.com/langdal/lofi-relay main
-          if git merge --ff-only FETCH_HEAD; then
-            echo "Fast-forwarded."
-          elif git merge-base --is-ancestor FETCH_HEAD HEAD; then
+          # Make everything outside .github/workflows match upstream, deletions included.
+          # (A token may not change workflow files, so those stay as they are in your copy.)
+          git rm -r -q --cached --ignore-unmatch -- . ':!.github/workflows'
+          git checkout FETCH_HEAD -- . ':!.github/workflows'
+          git clean -fdq -- . ':!.github/workflows'
+          if git diff --cached --quiet HEAD; then
             echo "Already up to date."
-          else
-            # First run on a copy made by the Deploy button: histories are unrelated.
-            git merge --no-edit --allow-unrelated-histories FETCH_HEAD
+            exit 0
           fi
-      - name: Push
-        run: git push origin HEAD
+          git commit -q -m "Update from langdal/lofi-relay $(git rev-parse --short FETCH_HEAD)"
+          git push origin HEAD
