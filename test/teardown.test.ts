@@ -264,7 +264,7 @@ describe("teardown completeness", () => {
         if (first) {
           first = false;
           // A write that slipped in between the first wipe and the credential delete.
-          await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.space)).putRecord(id, new Uint8Array([1, 2, 3]), null);
+          await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.space)).putRecord(id, new Uint8Array([1, 2, 3]), null, { otherBytes: 0, max: Number.MAX_SAFE_INTEGER });
         }
         return r;
       }),

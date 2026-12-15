@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { CHUNK, deleteChunks, readChunks, writeChunks } from "../src/chunks";
+import { CHUNK, readChunks, writeChunks } from "../src/chunks";
 
 function rnd(n: number): Uint8Array {
   const out = new Uint8Array(n);
@@ -27,8 +27,6 @@ describe("chunks", () => {
       // overwriting a big value with a small one leaves no stale chunks
       writeChunks(sql, "t", "k", rnd(1));
       expect(sql.exec("SELECT count(*) AS c FROM t WHERE key='k'").one().c).toBe(1);
-      deleteChunks(sql, "t", "k");
-      expect(readChunks(sql, "t", "k")).toBeNull();
     });
   });
 });

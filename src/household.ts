@@ -69,19 +69,15 @@ export class Household extends DurableObject<Env> {
     }
   }
 
-  closeAll(code = 1000): void {
+  /** Teardown (PROTOCOL §7): hang up every bell socket, then erase everything. Idempotent. */
+  async wipe(): Promise<void> {
     for (const ws of this.ctx.getWebSockets()) {
       try {
-        ws.close(code);
+        ws.close(1000);
       } catch {
         // already closing
       }
     }
-  }
-
-  /** Teardown (PROTOCOL §7): hang up every bell socket, then erase everything. Idempotent. */
-  async wipe(): Promise<void> {
-    this.closeAll();
     await this.ctx.storage.deleteAll();
     // deleteAll drops the tables; leave the resident instance empty but usable (a re-bootstrap of the same id, or a racing request).
     this.initSchema();
@@ -103,26 +99,24 @@ export class Household extends DurableObject<Env> {
   /**
    * PROTOCOL §2.3: `ifMatch` null means "create"; a missing record is at version 0.
    * A successful write rings the bell in the same call, so a PUT costs one Household request.
-   * With `quota`, checked after the version: the household's stored bytes (blobs and records, this
+   * The quota is checked after the version: the household's stored bytes (blobs and records, this
    * record's old size taken out) plus `otherBytes` (its shares) plus this body must fit in `max`;
    * otherwise nothing is written and `overQuota` is the bytes in use.
    */
-  putRecord(id: string, bytes: Uint8Array, ifMatch: number | null, quota?: Quota): RecordWrite {
+  putRecord(id: string, bytes: Uint8Array, ifMatch: number | null, quota: Quota): RecordWrite {
     const r = this.writeRecord(id, bytes, ifMatch, quota);
     if ("ok" in r && r.ok) this.ring(id, r.version);
     return r;
   }
 
-  private writeRecord(id: string, bytes: Uint8Array, ifMatch: number | null, quota?: Quota): RecordWrite {
+  private writeRecord(id: string, bytes: Uint8Array, ifMatch: number | null, quota: Quota): RecordWrite {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
       const row = sql.exec("SELECT version, size FROM records WHERE id = ?", id).toArray()[0] as { version: number; size: number } | undefined;
       const current = row?.version ?? 0;
       if (current !== (ifMatch ?? 0)) return { ok: false, version: current };
-      if (quota) {
-        const used = this.storedBytes() + quota.otherBytes;
-        if (used - (row?.size ?? 0) + bytes.byteLength > quota.max) return { overQuota: used };
-      }
+      const used = this.storedBytes() + quota.otherBytes;
+      if (used - (row?.size ?? 0) + bytes.byteLength > quota.max) return { overQuota: used };
       const version = current + 1;
       writeChunks(sql, "record_chunks", id, bytes);
       sql.exec(
@@ -151,26 +145,24 @@ export class Household extends DurableObject<Env> {
   getBlob(hash: string): Uint8Array | null {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() =>
-      sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0
+      this.hasBlob(hash)
         ? (readChunks(sql, "blob_chunks", hash) ?? new Uint8Array(0))
         : null,
     );
   }
 
   /**
-   * Write-once: an existing hash is never overwritten (PROTOCOL §4). With `quota`, the household's
+   * Write-once: an existing hash is never overwritten (PROTOCOL §4). The household's
    * stored bytes (blobs and records) plus `otherBytes` (its shares) plus this body must fit in `max`, checked in the same
    * transaction as the write; otherwise nothing is written and `overQuota` is the bytes in use.
    * Checked even for a hash already stored, as the Node relay does.
    */
-  putBlob(hash: string, bytes: Uint8Array, quota?: Quota): "stored" | "exists" | { overQuota: number } {
+  putBlob(hash: string, bytes: Uint8Array, quota: Quota): "stored" | "exists" | { overQuota: number } {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
-      if (quota) {
-        const used = this.storedBytes() + quota.otherBytes;
-        if (used + bytes.byteLength > quota.max) return { overQuota: used };
-      }
-      if (sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0) return "exists";
+      const used = this.storedBytes() + quota.otherBytes;
+      if (used + bytes.byteLength > quota.max) return { overQuota: used };
+      if (this.hasBlob(hash)) return "exists";
       writeChunks(sql, "blob_chunks", hash, bytes);
       sql.exec("INSERT INTO blobs (hash, size) VALUES (?, ?)", hash, bytes.byteLength);
       return "stored";

@@ -18,8 +18,8 @@ export class Share extends DurableObject<Env> {
   }
 
   /** `id` is remembered so the alarm can tell the registry which row to drop. */
-  async init(space: string, ttlMs: number, id: string): Promise<void> {
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('space', ?), ('id', ?)", space, id);
+  async init(ttlMs: number, id: string): Promise<void> {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('id', ?)", id);
     await this.ctx.storage.setAlarm(Date.now() + ttlMs);
   }
 

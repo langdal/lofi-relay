@@ -30,7 +30,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     if ("response" in a) return a.response;
     const sid = await reg.createShare(a.ok.space);
     if (sid === null) return empty(409);
-    await shareOf(sid).init(a.ok.space, shareTtlMs(env), sid);
+    await shareOf(sid).init(shareTtlMs(env), sid);
     return json({ id: sid }, 201);
   }
 

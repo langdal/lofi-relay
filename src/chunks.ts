@@ -24,7 +24,3 @@ export function readChunks(sql: SqlStorage, table: string, key: string): Uint8Ar
   }
   return out;
 }
-
-export function deleteChunks(sql: SqlStorage, table: string, key: string): void {
-  sql.exec(`DELETE FROM ${table} WHERE key = ?`, key);
-}
