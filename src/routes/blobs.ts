@@ -1,5 +1,5 @@
 import { prepay } from "../calls";
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { bearerToken, clientIp, empty, readBody, tooMany, wellFormedToken } from "../http";
 import { blobQuotaBytes, quotaRefusal } from "../quota";
 
@@ -19,7 +19,7 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   const id = pathname.slice(PREFIX.length);
   if (!BLOB_ID.test(id)) return empty(400);
 
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg = registryOf(env);
   // The /blobs bucket (429) comes before the token (401), as before the calls were merged.
   // Calls on success: this one, the Household's, and for a PUT the rows count.
   const auth = await reg.access({

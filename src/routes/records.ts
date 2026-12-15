@@ -1,5 +1,5 @@
 import { prepay } from "../calls";
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { bearerToken, clientIp, empty, json, readBody, tooMany, wellFormedToken } from "../http";
 import { quotaBytes, quotaRefusal } from "../quota";
 
@@ -14,7 +14,7 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   const isOne = pathname.startsWith(`${PREFIX}/`);
   if (!((isList && m === "GET") || (isOne && (m === "GET" || m === "PUT")))) return null;
 
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg = registryOf(env);
   // Shapes first: a token this relay never issued (401) or a malformed id (400) costs no Durable Object call.
   const token = bearerToken(req);
   if (!wellFormedToken(token)) return empty(401);

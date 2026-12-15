@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { readChunks, writeChunks } from "./chunks";
-import type { Env } from "./env";
+import { registryOf, type Env } from "./env";
 
 /** One share: its sealed payload, its photos, and the alarm that ends it. */
 export class Share extends DurableObject<Env> {
@@ -64,7 +64,7 @@ export class Share extends DurableObject<Env> {
     const row = this.ctx.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'id'").toArray()[0];
     // Registry first: dropShare is idempotent, so a failure retries the alarm instead of counting dead bytes forever.
     // 2: this alarm and the call below are billed requests no Worker request counts.
-    if (row) await this.env.REGISTRY.get(this.env.REGISTRY.idFromName("global")).dropShare(row.v, 2);
+    if (row) await registryOf(this.env).dropShare(row.v, 2);
     await this.wipe();
   }
 }

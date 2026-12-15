@@ -1,4 +1,4 @@
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { empty, json } from "../http";
 import { executeTeardown } from "../teardown";
 import { USAGE_LIMITS } from "../usage";
@@ -25,7 +25,7 @@ export async function handleAdminApi(req: Request, env: Env): Promise<Response |
   if (denied !== "ok") return denied;
 
   const m = req.method;
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg = registryOf(env);
   const bytesOf = async (id: string, sharesBytes: number) => {
     const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(id));
     return { records: await hh.recordBytes(), blobs: await hh.blobBytes(), shares: sharesBytes };

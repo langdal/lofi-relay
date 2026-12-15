@@ -1,4 +1,4 @@
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { empty, json, readBody } from "../http";
 import { blobQuotaBytes, quotaRefusal, shareTtlMs } from "../quota";
 import { authed } from "./membership";
@@ -21,7 +21,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     (parts.length === 3 && parts[0] !== "" && parts[1] === "blobs" && parts[2] !== "");
   if (!shaped) return empty(404);
   const [id, section, blobName] = parts;
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg = registryOf(env);
   const shareOf = (sid: string) => env.SHARE.get(env.SHARE.idFromName(sid));
 
   if (m === "POST" && pathname === "/shares") {

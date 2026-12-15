@@ -6,7 +6,7 @@ import {
 } from "@simplewebauthn/server";
 import { prepay } from "../calls";
 import { base64urlToBytes, randomToken, sha256Hex } from "../crypto";
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { clientIp, empty, json, readBody, tooMany } from "../http";
 import { adminAuth, cookie, SESSION_COOKIE, setupCodeMatches } from "./auth";
 
@@ -21,8 +21,6 @@ const RP_NAME = "lofi-relay";
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const SESSION_TTL_S = 12 * 3600;
 const MAX_NAME = 60;
-
-const registry = (env: Env) => env.REGISTRY.get(env.REGISTRY.idFromName("global"));
 
 /** A WebAuthn response is a few KiB; nothing larger is read into memory. */
 const MAX_BODY = 64 * 1024;
@@ -55,7 +53,7 @@ function challengeOf(response: unknown): string | null {
 
 /** The admin-setup bucket, shared with adminAuth's: the setup code is the brute-forceable door. */
 async function setupBucket(req: Request, env: Env): Promise<Response | null> {
-  const l = await registry(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
+  const l = await registryOf(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
   return l.ok ? null : tooMany(l.retryAfterMs);
 }
 
@@ -78,7 +76,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   if (!pathname.startsWith(PREFIX)) return null;
   const route = pathname.slice(PREFIX.length);
   const m = req.method;
-  const reg = registry(env);
+  const reg = registryOf(env);
   const rpID = url.hostname;
   const origin = url.origin;
 

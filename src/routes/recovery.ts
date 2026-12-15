@@ -1,5 +1,5 @@
 import { base64urlToBytes, sha256Base64url } from "../crypto";
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { empty, json, readBody } from "../http";
 import { authed, limited } from "./membership";
 
@@ -30,7 +30,7 @@ function keyBytes(v: unknown): Uint8Array | null {
 export async function handleRecovery(req: Request, env: Env): Promise<Response | null> {
   const { pathname } = new URL(req.url);
   const m = req.method;
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg = registryOf(env);
 
   if (m === "PUT" && pathname === "/recovery/verifier") {
     const a = await authed(req, env, reg, "/recovery", 2);

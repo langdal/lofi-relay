@@ -4,7 +4,7 @@ import { handlePasskeys } from "./admin/passkeys";
 import pkg from "../package.json";
 import { CallTally, countingEnv } from "./calls";
 import { preflight, withCors } from "./cors";
-import type { Env } from "./env";
+import { registryOf, type Env } from "./env";
 import { empty, json, MAX_BODY_BYTES } from "./http";
 import { handleBell } from "./routes/bell";
 import { handleBlobs } from "./routes/blobs";
@@ -52,7 +52,7 @@ export default {
     const unpaid = tally.made - tally.paid;
     if (unpaid > 0) {
       try {
-        await env.REGISTRY.get(env.REGISTRY.idFromName("global")).addRequests(unpaid + 1);
+        await registryOf(env).addRequests(unpaid + 1);
       } catch {
         // an estimate: a lost report is not worth failing the request
       }

@@ -15,3 +15,6 @@ export interface Env {
   CALLS?: CallTally;
   UNCOUNTED?: Env;
 }
+
+/** The one Registry instance. */
+export const registryOf = (env: Env): DurableObjectStub<Registry> => env.REGISTRY.get(env.REGISTRY.idFromName("global"));

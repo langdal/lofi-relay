@@ -1,6 +1,6 @@
 import { setupCodeMatches } from "../admin/auth";
 import { prepay } from "../calls";
-import type { Env } from "../env";
+import { registryOf, type Env } from "../env";
 import { bearerToken, clientIp, empty, json, readBody, tooMany, wellFormedToken } from "../http";
 import { executeTeardown } from "../teardown";
 import type { AuthResult, Registry } from "../registry";
@@ -54,7 +54,7 @@ export async function limited(env: Env, reg: Stub, req: Request, tag: string, ma
 export async function handleMembership(req: Request, env: Env): Promise<Response | null> {
   const { pathname } = new URL(req.url);
   const m = req.method;
-  const reg: Stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg: Stub = registryOf(env);
 
   if (m === "POST" && pathname === "/bootstrap") {
     const hit = await limited(env, reg, req, "setup-secret", 5, 2);

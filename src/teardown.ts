@@ -1,11 +1,11 @@
-import type { Env } from "./env";
+import { registryOf, type Env } from "./env";
 
 /**
  * PROTOCOL §7. Contents first, credentials last: a crash leaves tokens that still
  * authenticate and a ballot that is still ripe, so running it again finishes the job.
  */
 export async function executeTeardown(env: Env, space: string): Promise<void> {
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const reg = registryOf(env);
   const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
   await hh.wipe();
   // Each share's row goes right after its wipe, so a retry after a partial run carries on where it stopped.
