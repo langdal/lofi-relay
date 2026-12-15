@@ -3,9 +3,17 @@ import { sha256Hex, timingSafeEqualHex } from "../crypto";
 import type { Env } from "../env";
 import { clientIp, empty, tooMany } from "../http";
 
-/** True when `input` is the setup code. An empty or unset SETUP_CODE matches nothing, not even an empty input. */
+/** `.dev.vars.example`'s value. The Deploy page may pre-fill it, so a relay deployed with it unchanged stays locked. */
+export const SETUP_CODE_PLACEHOLDER = "replace-with-your-own-long-code";
+
+/**
+ * True when `input` is the setup code. An empty or unset SETUP_CODE, or one still set to the placeholder,
+ * matches nothing, not even an empty input or the placeholder itself.
+ */
 export async function setupCodeMatches(env: Env, input: string): Promise<boolean> {
-  if (typeof env.SETUP_CODE !== "string" || env.SETUP_CODE.trim() === "") return false;
+  if (typeof env.SETUP_CODE !== "string") return false;
+  const configured = env.SETUP_CODE.trim();
+  if (configured === "" || configured === SETUP_CODE_PLACEHOLDER) return false;
   const [a, b] = await Promise.all([sha256Hex(input), sha256Hex(env.SETUP_CODE)]);
   return timingSafeEqualHex(a, b);
 }

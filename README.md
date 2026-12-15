@@ -24,10 +24,14 @@ accounts.
    message it sends and press the link) before you can continue.
 3. **Press the "Deploy to Cloudflare" button** above. Cloudflare asks you to
    connect your GitHub account and to confirm. Accept the defaults.
-4. **Choose a setup code.** The deploy form asks for `SETUP_CODE`. Make up a
-   long code (a sentence of several unrelated words works well, or ten or more
-   random characters) and **write it down**. It is the key to your relay's admin
-   page. You can type it into the form again later but you cannot read it back.
+4. **Choose a setup code.** The deploy form should ask for `SETUP_CODE`. Make
+   up a long code (a sentence of several unrelated words works well, or ten or
+   more random characters) and **write it down**. It is the key to your relay's
+   admin page. You can type it into the form again later but you cannot read it
+   back. If the form shows `replace-with-your-own-long-code`, replace it: the
+   relay refuses that code. If the form does not ask at all, carry on and set
+   the code after step 6 (see "If the deploy did not ask for a setup code"
+   below).
 5. **Wait for the deploy to finish.** It takes a minute or two.
 6. **Copy your relay's address.** It looks like
    `https://lofi-relay.<your-name>.workers.dev`. You will find it on the
@@ -85,6 +89,19 @@ relay is back. The admin page shows how close you are to the limits as an
 estimate; for the exact numbers open your Cloudflare dashboard. Its request
 count is the relay's internal (Durable Object) requests, the ones the daily
 limit counts: saving one change costs about three, reading one about two.
+
+## If the deploy did not ask for a setup code
+
+Until a setup code is set, the relay is locked: the admin page refuses every
+code and no household can be created. Nobody else can use it in the meantime.
+To set the code:
+
+1. Open <https://dash.cloudflare.com> and sign in.
+2. Go to **Workers & Pages**, then **lofi-relay**, then **Settings**, then
+   **Variables and Secrets**.
+3. Press **Add**, choose the type **Secret**, name it `SETUP_CODE`, enter your
+   code (write it down) and press **Deploy**.
+4. Carry on with step 7 above.
 
 ## If you are locked out of the admin page
 

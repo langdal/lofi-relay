@@ -19,8 +19,11 @@ describe("admin auth", () => {
     expect((await get("/households", { "X-Setup-Code": "" })).status).toBe(401);
   });
 
-  it("an empty or unset SETUP_CODE refuses everything, including an empty input", async () => {
-    for (const code of ["", undefined, "   "]) {
+  it("an empty, unset or placeholder SETUP_CODE refuses everything, including an empty input and the placeholder", async () => {
+    const { SETUP_CODE_PLACEHOLDER } = await import("../src/admin/auth");
+    const example = (await import("../.dev.vars.example?raw")).default as string;
+    expect(example.trim()).toBe(`SETUP_CODE=${SETUP_CODE_PLACEHOLDER}`);
+    for (const code of ["", undefined, "   ", SETUP_CODE_PLACEHOLDER, ` ${SETUP_CODE_PLACEHOLDER} `]) {
       const open = { ...env, SETUP_CODE: code } as unknown as typeof env;
       const { adminAuth, setupCodeMatches } = await import("../src/admin/auth");
       const req = new Request("https://relay.test/admin/api/households", { headers: { "X-Setup-Code": "" } });
@@ -28,6 +31,7 @@ describe("admin auth", () => {
       expect(r).toBeInstanceOf(Response);
       expect((r as Response).status).toBe(401);
       expect(await setupCodeMatches(open, "")).toBe(false);
+      expect(await setupCodeMatches(open, SETUP_CODE_PLACEHOLDER)).toBe(false);
     }
   });
 
