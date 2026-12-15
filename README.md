@@ -136,9 +136,16 @@ every other case the way back is a surviving device on the live relay.
 
 On the admin page every household has an **Export** link. It downloads one
 `.tar` file with the household's data, still encrypted, and no passwords or
-device keys. To load it into a relay you run yourself you need a computer with
-Node 22 and a checkout of the home-collection repository (the project that
-Vinsamling and Prepper live in), whose Node relay can import it:
+device keys. Download one now and then and keep it somewhere safe; it is
+unreadable without the household's recovery code.
+
+Loading an export back needs the Node relay from the home-collection
+repository (the project Vinsamling and Prepper live in). **That repository is
+not public yet.** Until it is, keep your exports and your recovery code, and
+[open an issue](https://github.com/langdal/lofi-relay/issues) if you need a
+household restored: the maintainer can run the steps below for you.
+
+For whoever has a checkout of it, on a computer with Node 22:
 
 1. Download the export from the admin page.
 2. In the checkout, with that relay stopped, import the archive.
