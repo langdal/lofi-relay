@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  UPSTREAM: https://github.com/langdal/lofi-relay
+
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -19,12 +22,44 @@ jobs:
         run: |
           git config user.name "lofi-relay update"
           git config user.email "actions@users.noreply.github.com"
-          git fetch https://github.com/langdal/lofi-relay main
+          git fetch "$UPSTREAM" main
           # Make everything outside .github/workflows match upstream, deletions included.
           # (A token may not change workflow files, so those stay as they are in your copy.)
           git rm -r -q --cached --ignore-unmatch -- . ':!.github/workflows'
           git checkout FETCH_HEAD -- . ':!.github/workflows'
           git clean -fdq -- . ':!.github/workflows'
+          # Keep this copy's Worker name and custom domains (wrangler.jsonc's top-level `name`,
+          # `routes` and `route`): upstream's would deploy a new, empty Worker beside yours.
+          # The file is rewritten only when one of them differs from upstream's, and left exactly as
+          # it was when upstream's settings plus these equal the copy's.
+          if git cat-file -e HEAD:wrangler.jsonc 2>/dev/null && [ -f wrangler.jsonc ]; then
+            git show HEAD:wrangler.jsonc > "$RUNNER_TEMP/wrangler.before.jsonc"
+            node - "$RUNNER_TEMP/wrangler.before.jsonc" wrangler.jsonc <<'NODE'
+          const fs = require("fs");
+          const [before, after] = process.argv.slice(2);
+          // JSONC: drop comments (outside strings) and trailing commas.
+          const parse = (text) =>
+            JSON.parse(
+              text
+                .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? "")
+                .replace(/("(?:\\.|[^"\\])*")|,(\s*[}\]])/g, (m, str, close) => str ?? close),
+            );
+          const mine = parse(fs.readFileSync(before, "utf8"));
+          const next = parse(fs.readFileSync(after, "utf8"));
+          let changed = false;
+          for (const key of ["name", "routes", "route"]) {
+            if (!(key in mine)) continue;
+            if (JSON.stringify(next[key]) === JSON.stringify(mine[key])) continue;
+            next[key] = mine[key];
+            changed = true;
+          }
+          // Same settings as the copy already has: keep its file byte for byte, so the run stays a no-op.
+          const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
+          if (canon(next) === canon(mine)) fs.copyFileSync(before, after);
+          else if (changed) fs.writeFileSync(after, JSON.stringify(next, null, 2) + "\n");
+          NODE
+            git add wrangler.jsonc
+          fi
           if git diff --cached --quiet HEAD; then
             echo "Already up to date."
             exit 0
