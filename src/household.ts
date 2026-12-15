@@ -72,8 +72,17 @@ export class Household extends DurableObject<Env> {
     });
   }
 
-  /** PROTOCOL §2.3: `ifMatch` null means "create"; a missing record is at version 0. */
+  /**
+   * PROTOCOL §2.3: `ifMatch` null means "create"; a missing record is at version 0.
+   * A successful write rings the bell in the same call, so a PUT costs one Household request.
+   */
   putRecord(id: string, bytes: Uint8Array, ifMatch: number | null): { ok: boolean; version: number } {
+    const r = this.writeRecord(id, bytes, ifMatch);
+    if (r.ok) this.ring(id, r.version);
+    return r;
+  }
+
+  private writeRecord(id: string, bytes: Uint8Array, ifMatch: number | null): { ok: boolean; version: number } {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
       const row = sql.exec("SELECT version FROM records WHERE id = ?", id).toArray()[0] as { version: number } | undefined;
@@ -108,10 +117,19 @@ export class Household extends DurableObject<Env> {
     );
   }
 
-  /** Write-once: an existing hash is never overwritten (PROTOCOL §4). */
-  putBlob(hash: string, bytes: Uint8Array): "stored" | "exists" {
+  /**
+   * Write-once: an existing hash is never overwritten (PROTOCOL §4). With `quota`, the household's
+   * blob bytes plus `otherBytes` (its shares) plus this body must fit in `max`, checked in the same
+   * transaction as the write; otherwise nothing is written and `overQuota` is the bytes in use.
+   * Checked even for a hash already stored, as the Node relay does.
+   */
+  putBlob(hash: string, bytes: Uint8Array, quota?: { otherBytes: number; max: number }): "stored" | "exists" | { overQuota: number } {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
+      if (quota) {
+        const used = this.blobBytes() + quota.otherBytes;
+        if (used + bytes.byteLength > quota.max) return { overQuota: used };
+      }
       if (sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0) return "exists";
       writeChunks(sql, "blob_chunks", hash, bytes);
       sql.exec("INSERT INTO blobs (hash, size) VALUES (?, ?)", hash, bytes.byteLength);

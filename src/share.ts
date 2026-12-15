@@ -43,7 +43,8 @@ export class Share extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const row = this.ctx.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'id'").toArray()[0];
     // Registry first: dropShare is idempotent, so a failure retries the alarm instead of counting dead bytes forever.
-    if (row) await this.env.REGISTRY.get(this.env.REGISTRY.idFromName("global")).dropShare(row.v);
+    // 2: this alarm and the call below are billed requests no Worker request counts.
+    if (row) await this.env.REGISTRY.get(this.env.REGISTRY.idFromName("global")).dropShare(row.v, 2);
     await this.wipe();
   }
 }

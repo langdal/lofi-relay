@@ -1,6 +1,7 @@
+import { prepay } from "../calls";
 import type { Env } from "../env";
 import { bearerToken, clientIp, empty, readBody, tooMany } from "../http";
-import { householdUsage, quotaBytes, quotaRefusal } from "../quota";
+import { quotaBytes, quotaRefusal } from "../quota";
 
 const BLOB_ID = /^[0-9a-f]{64}$/;
 const PREFIX = "/blobs/";
@@ -13,11 +14,17 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   if (m !== "GET" && m !== "HEAD" && m !== "PUT") return empty(404);
 
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-  const l = await reg.limit(`${clientIp(req)}:/blobs`, 600, 60_000, false);
-  if (!l.ok) return tooMany(l.retryAfterMs);
-  const token = bearerToken(req);
-  if (token === null) return empty(401);
-  const auth = await reg.authenticate(token, clientIp(req), null);
+  // The /blobs bucket (429) comes before the token (401), as before the calls were merged.
+  // Calls on success: this one, the Household's, and for a PUT the rows count.
+  const auth = await reg.access({
+    token: bearerToken(req),
+    ip: clientIp(req),
+    limit: { key: "/blobs", max: 600 },
+    bucket: null,
+    shareBytes: m === "PUT",
+    calls: prepay(env, m === "PUT" ? 3 : 2),
+  });
+  if (auth.kind === "limited") return tooMany(auth.retryAfterMs);
   if (auth.kind !== "ok") return empty(401);
 
   const id = pathname.slice(PREFIX.length);
@@ -33,11 +40,10 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
 
   const body = await readBody(req);
   if (body === "too-large") return empty(413);
-  // Counted even for a hash already stored, as the Node relay does.
-  const used = await householdUsage(env, auth.space);
+  // Quota: blobs (counted in the Household, with the write) plus shares (from `access`).
   const max = quotaBytes(env);
-  if (used + body.byteLength > max) return quotaRefusal(used, max);
-  await hh.putBlob(id, body);
+  const r = await hh.putBlob(id, body, { otherBytes: auth.shareBytes ?? 0, max });
+  if (typeof r === "object") return quotaRefusal(r.overQuota, max);
   await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
   return empty(204);
 }

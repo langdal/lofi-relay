@@ -103,10 +103,13 @@ describe("blobs", () => {
     const frozen = Date.now();
     await (runInDurableObject as any)(reg, ((i: any) => void (i.now = () => frozen)) as any);
     try {
-      for (let i = 0; i < 600; i++) expect((await reg.limit(`${addr}:/blobs`, 600, 60_000)).ok).toBe(true);
+      for (let i = 0; i < 600; i++) expect((await reg.limit(`${addr}:/blobs`, 600, 60_000, 1)).ok).toBe(true);
       const res = await call("HEAD", hex(), token, undefined, addr);
       expect(res.status).toBe(429);
       expect(res.headers.get("retry-after")).not.toBeNull();
+      // The bucket comes before the token: no token, or a wrong one, is 429 too, not 401.
+      expect((await call("HEAD", hex(), null, undefined, addr)).status).toBe(429);
+      expect((await call("PUT", hex(), "not-a-token", new Uint8Array([1]), addr)).status).toBe(429);
     } finally {
       await (runInDurableObject as any)(reg, (i: any) => void (i.now = () => Date.now()));
     }

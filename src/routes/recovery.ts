@@ -30,7 +30,7 @@ export async function handleRecovery(req: Request, env: Env): Promise<Response |
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
 
   if (m === "PUT" && pathname === "/recovery/verifier") {
-    const a = await authed(req, reg, "/recovery");
+    const a = await authed(req, env, reg, "/recovery", 2);
     if ("response" in a) return a.response;
     const p = await parse(req);
     if ("response" in p) return p.response;
@@ -42,7 +42,7 @@ export async function handleRecovery(req: Request, env: Env): Promise<Response |
   }
 
   if (m === "POST" && pathname === "/recovery/claim") {
-    const hit = await limited(reg, req, "/recovery/claim", 5);
+    const hit = await limited(env, reg, req, "/recovery/claim", 5, 2);
     if (hit) return hit;
     const p = await parse(req);
     if ("response" in p) return p.response;
@@ -55,7 +55,7 @@ export async function handleRecovery(req: Request, env: Env): Promise<Response |
   }
 
   if (m === "GET" && pathname === "/capabilities") {
-    const a = await authed(req, reg, null);
+    const a = await authed(req, env, reg, null, 1);
     if ("response" in a) return a.response;
     return json({ aiReview: false, aiLabelRead: false, aiIdentityRead: false, aiRecipeRead: false, encryptedOnly: true, recoveryClaim: true });
   }

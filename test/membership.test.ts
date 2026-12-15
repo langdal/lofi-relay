@@ -183,6 +183,9 @@ describe("rate limits", () => {
       const res = await get("/me", token, h);
       expect(res.status).toBe(429);
       expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+      // The bucket comes before the token: a wrong token or none is 429 as well.
+      expect((await get("/me", "not-a-token", h)).status).toBe(429);
+      expect((await SELF.fetch("https://relay.test/me", { headers: h })).status).toBe(429);
     } finally {
       await (runInDurableObject as any)(registry(), (i: any) => void (i.now = () => Date.now()));
     }
@@ -197,8 +200,15 @@ describe("rate limits", () => {
   it("turns authenticate-bucket exhaustion into 401 on /devices", async () => {
     const { token } = await attach();
     const h = { "CF-Connecting-IP": "198.51.100.11" };
-    for (let i = 0; i < 60; i++) expect((await get("/devices", token, h)).status).toBe(200);
-    expect((await get("/devices", token, h)).status).toBe(401);
+    // Frozen clock: 61 requests may take over a second, which would refill a token.
+    const frozen = Date.now();
+    await (runInDurableObject as any)(registry(), (i: any) => void (i.now = () => frozen));
+    try {
+      for (let i = 0; i < 60; i++) expect((await get("/devices", token, h)).status).toBe(200);
+      expect((await get("/devices", token, h)).status).toBe(401);
+    } finally {
+      await (runInDurableObject as any)(registry(), (i: any) => void (i.now = () => Date.now()));
+    }
   });
 });
 

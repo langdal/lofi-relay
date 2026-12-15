@@ -1,3 +1,4 @@
+import type { CallTally } from "./calls";
 import type { Household } from "./household";
 import type { Registry } from "./registry";
 import type { Share } from "./share";
@@ -10,4 +11,7 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   QUOTA_BYTES?: string;
   SHARE_TTL_MS?: string;
+  /** Set by the Worker per request (`countingEnv`); absent inside Durable Objects. */
+  CALLS?: CallTally;
+  UNCOUNTED?: Env;
 }

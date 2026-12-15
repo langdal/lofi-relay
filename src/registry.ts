@@ -29,6 +29,34 @@ export type AdminHousehold = {
 };
 
 export type DeviceInfo = { id: string; shortId: string; label: string };
+
+/** One Registry call for a hot path: rate limit, token, household, bookkeeping and the route's reads. */
+export type AccessRequest = {
+  token: string | null;
+  ip: string;
+  /** A dedicated bucket (60 s window) checked before the token: exhaustion is "limited" (429). */
+  limit?: { key: string; max: number };
+  /** The authenticate bucket's tag (exhaustion is "unauthorized", 401), or null for none. */
+  bucket: string | null;
+  /** Refuse with "no-household" (409) when the space has no household row. */
+  household?: boolean;
+  /** Record activity (last_activity_at, at most once per 10 minutes). */
+  touch?: boolean;
+  /** The app the bell subprotocol named; set while the household is still "unknown". */
+  app?: string;
+  /** Include the `/me` body; a device gone since authenticating is "unauthorized". */
+  me?: boolean;
+  /** Include the household's share bytes (for the blob quota). */
+  shareBytes?: boolean;
+  /** Durable Object calls the request makes on success, this one included (see calls.ts). */
+  calls: number;
+};
+export type AccessResult =
+  | { kind: "ok"; deviceId: string; space: string; shortId: string; me?: MeView; shareBytes?: number }
+  | { kind: "unauthorized" }
+  | { kind: "limited"; retryAfterMs: number }
+  | { kind: "no-household" };
+export type MeView = { shortId: string; teardown?: TeardownView };
 export type TeardownView = {
   proposedAt: string;
   proposedByShortId: string;
@@ -41,6 +69,7 @@ export type Limit = { ok: true } | { ok: false; retryAfterMs: number };
 export type JoinResult = { token: string } | "unauthorized" | "not-encrypted";
 
 const INVITE_TTL_MS = 24 * 3600_000;
+const LIMIT_WINDOW_MS = 60_000;
 const TOUCH_INTERVAL_MS = 10 * 60_000;
 const APP_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -51,6 +80,12 @@ export class Registry extends DurableObject<Env> {
   now: () => number = () => Date.now();
   private usage = new UsageCounter();
   private flushScheduled = false;
+  /**
+   * Pending WebAuthn challenges, in memory: issuing one (login/options is unauthenticated) writes no row.
+   * The Registry is a single instance, so every Worker sees the same map. An eviction forgets them,
+   * and a sign-in or registration that straddles it fails once and must be retried.
+   */
+  private challenges = new Map<string, { kind: string; expiresAt: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -75,8 +110,6 @@ export class Registry extends DurableObject<Env> {
     sql.exec(`CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY, public_key BLOB NOT NULL, counter INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL)`);
-    sql.exec(`CREATE TABLE IF NOT EXISTS challenges (
-      challenge TEXT PRIMARY KEY, kind TEXT NOT NULL, expires_at INTEGER NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS usage (
       day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, rows_written INTEGER NOT NULL DEFAULT 0)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS teardown_accepts (
@@ -93,6 +126,9 @@ export class Registry extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     this.flushScheduled = false;
+    // The alarm is itself a billed request. Counted straight into this flush: scheduling another
+    // alarm for it would keep one firing every five minutes forever.
+    this.usage.count("requests", 1);
     // Counts are drained before the SQL runs, so a failed flush loses them. Accepted: this is an estimate.
     const sql = this.ctx.storage.sql;
     for (const [day, t] of this.usage.drain()) {
@@ -124,24 +160,19 @@ export class Registry extends DurableObject<Env> {
     );
   }
 
-  /** Stores a single-use WebAuthn challenge of `kind` ("register" | "login"). Expired ones are swept on the way. */
+  /** Holds a single-use WebAuthn challenge of `kind` ("register" | "login") in memory. Expired ones are swept on the way. */
   putChallenge(challenge: string, kind: string, ttlMs: number): void {
-    this.count("rows", 2);
-    const sql = this.ctx.storage.sql;
-    sql.exec("DELETE FROM challenges WHERE expires_at <= ?", Date.now());
-    sql.exec("INSERT INTO challenges (challenge, kind, expires_at) VALUES (?, ?, ?)", challenge, kind, Date.now() + ttlMs);
+    const now = this.now();
+    for (const [c, v] of this.challenges) if (v.expiresAt <= now) this.challenges.delete(c);
+    this.challenges.set(challenge, { kind, expiresAt: now + ttlMs });
   }
 
-  /** True once per challenge: it is deleted whether or not the caller's verification then succeeds. */
+  /** True once per challenge: it is forgotten whether or not the caller's verification then succeeds. */
   consumeChallenge(challenge: string, kind: string): boolean {
-    this.count("rows", 1);
-    const sql = this.ctx.storage.sql;
-    const row = sql
-      .exec<{ kind: string; expires_at: number }>("SELECT kind, expires_at FROM challenges WHERE challenge = ?", challenge)
-      .toArray()[0];
-    if (!row) return false;
-    sql.exec("DELETE FROM challenges WHERE challenge = ?", challenge);
-    return row.kind === kind && row.expires_at > Date.now();
+    const c = this.challenges.get(challenge);
+    if (!c) return false;
+    this.challenges.delete(challenge);
+    return c.kind === kind && c.expiresAt > this.now();
   }
 
   addPasskey(id: string, publicKey: ArrayBuffer, counter: number, name: string): void {
@@ -224,9 +255,18 @@ export class Registry extends DurableObject<Env> {
       }));
   }
 
-  async authenticate(token: string, ip: string, bucket: string | null): Promise<AuthResult> {
-    this.count("requests");
-    if (bucket !== null && !this.buckets.take(`${ip}:${bucket}`, 60, 60_000, this.now()).ok) {
+  /** Counts the request's Durable Object calls: all of `calls` on success, only this one on a refusal. */
+  private countCalls(ok: boolean, calls: number): void {
+    this.count("requests", ok ? calls : 1);
+  }
+
+  /** Calls a request made beyond what it prepaid, plus the call carrying them (see calls.ts). */
+  addRequests(n: number): void {
+    this.count("requests", n);
+  }
+
+  private async findDevice(token: string, ip: string, bucket: string | null): Promise<AuthResult> {
+    if (bucket !== null && !this.buckets.take(`${ip}:${bucket}`, 60, LIMIT_WINDOW_MS, this.now()).ok) {
       return { kind: "unauthorized" };
     }
     const hash = await sha256Hex(token);
@@ -240,11 +280,55 @@ export class Registry extends DurableObject<Env> {
     return { kind: "ok", deviceId: row.id, space: row.space, shortId: row.short_id };
   }
 
-  /** `countRequest` false when the caller goes on to `authenticate`, which counts the request itself; a refusal is always counted. */
-  async limit(key: string, max: number, windowMs: number, countRequest = true): Promise<Limit> {
-    const r = this.buckets.take(key, max, windowMs, this.now());
-    if (countRequest || !r.ok) this.count("requests");
+  /** `calls`: the request's Durable Object calls on success, this one included (calls.ts). */
+  async authenticate(token: string, ip: string, bucket: string | null, calls: number): Promise<AuthResult> {
+    const r = await this.findDevice(token, ip, bucket);
+    this.countCalls(r.kind === "ok", calls);
     return r;
+  }
+
+  /** `calls` as for `authenticate`. */
+  async limit(key: string, max: number, windowMs: number, calls: number): Promise<Limit> {
+    const r = this.buckets.take(key, max, windowMs, this.now());
+    this.countCalls(r.ok, calls);
+    return r;
+  }
+
+  /**
+   * The hot paths' one Registry call (records, blobs, bell, /me): in order, the dedicated bucket
+   * (429), the token (401), the household row (409), then touch, app, `/me` and share bytes.
+   * The same checks and order the separate calls had, so the wire answers are unchanged.
+   */
+  async access(a: AccessRequest): Promise<AccessResult> {
+    const result = await this.accessChecks(a);
+    this.countCalls(result.kind === "ok", a.calls);
+    return result;
+  }
+
+  private async accessChecks(a: AccessRequest): Promise<AccessResult> {
+    if (a.limit) {
+      const l = this.buckets.take(`${a.ip}:${a.limit.key}`, a.limit.max, LIMIT_WINDOW_MS, this.now());
+      if (!l.ok) return { kind: "limited", retryAfterMs: l.retryAfterMs };
+    }
+    if (a.token === null) return { kind: "unauthorized" };
+    const auth = await this.findDevice(a.token, a.ip, a.bucket);
+    if (auth.kind !== "ok") return { kind: "unauthorized" };
+    const { space } = auth;
+    if (a.household && !this.hasHousehold(space)) return { kind: "no-household" };
+    if (a.app !== undefined) this.learnApp(space, a.app);
+    if (a.touch) this.touch(space);
+    const out: AccessResult = { ...auth };
+    if (a.me) {
+      const me = this.meOf(auth.deviceId, space);
+      if (!me) return { kind: "unauthorized" };
+      out.me = me;
+    }
+    if (a.shareBytes) out.shareBytes = this.shareBytes(space);
+    return out;
+  }
+
+  private hasHousehold(space: string): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM households WHERE id = ?", space).toArray().length > 0;
   }
 
   async bootstrap(code: string, cellar: string, encrypted: boolean, app?: string): Promise<JoinResult> {
@@ -340,7 +424,7 @@ export class Registry extends DurableObject<Env> {
     return this.ctx.storage.sql.exec("DELETE FROM devices WHERE token_hash = ?", await sha256Hex(token)).rowsWritten > 0;
   }
 
-  async me(deviceId: string, space: string): Promise<{ shortId: string; teardown?: TeardownView } | null> {
+  private meOf(deviceId: string, space: string): MeView | null {
     const row = this.ctx.storage.sql
       .exec<{ short_id: string }>("SELECT short_id FROM devices WHERE id = ? AND space = ?", deviceId, space)
       .toArray()[0];
@@ -504,13 +588,13 @@ export class Registry extends DurableObject<Env> {
   }
 
   /** Sets `app` only while it is still "unknown" (a bootstrap that named none). */
-  async learnApp(space: string, app: string): Promise<void> {
+  private learnApp(space: string, app: string): void {
     if (!APP_PATTERN.test(app)) return;
     this.ctx.storage.sql.exec("UPDATE households SET app = ? WHERE id = ? AND app = 'unknown'", app, space);
   }
 
   /** Sets last_activity_at; at most one write per space per 10 minutes. */
-  async touch(space: string): Promise<void> {
+  touch(space: string): void {
     const now = Date.now();
     const last = this.lastTouch.get(space);
     if (last !== undefined && now - last < TOUCH_INTERVAL_MS) return;
@@ -541,9 +625,13 @@ export class Registry extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE shares SET bytes = bytes + ? WHERE id = ?", n, id);
   }
 
-  /** Deleting the row is what gives the share's bytes back to the quota. */
-  dropShare(id: string): void {
+  /**
+   * Deleting the row is what gives the share's bytes back to the quota. `requests`: calls the
+   * caller counts here because no Worker request carries them (the share's expiry alarm).
+   */
+  dropShare(id: string, requests = 0): void {
     this.count("rows", 1);
+    if (requests > 0) this.count("requests", requests);
     this.ctx.storage.sql.exec("DELETE FROM shares WHERE id = ?", id);
   }
 

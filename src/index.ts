@@ -2,6 +2,7 @@ import { handleAdminApi } from "./admin/api";
 import { adminPage } from "./admin/page";
 import { handlePasskeys } from "./admin/passkeys";
 import pkg from "../package.json";
+import { CallTally, countingEnv } from "./calls";
 import { preflight, withCors } from "./cors";
 import type { Env } from "./env";
 import { empty, json, MAX_BODY_BYTES } from "./http";
@@ -39,11 +40,22 @@ export default {
       if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return finish(empty(413));
     }
     let res: Response;
+    const tally = new CallTally();
     try {
-      res = await route(req, env);
+      res = await route(req, countingEnv(env, tally));
     } catch {
       // PROTOCOL 0.4: a thrown error is a 500 with an empty body (and the usual CORS headers).
       res = empty(500);
+    }
+    // Durable Object calls the route made beyond what it prepaid, plus this report (calls.ts).
+    // The hot paths prepay exactly, so they never get here.
+    const unpaid = tally.made - tally.paid;
+    if (unpaid > 0) {
+      try {
+        await env.REGISTRY.get(env.REGISTRY.idFromName("global")).addRequests(unpaid + 1);
+      } catch {
+        // an estimate: a lost report is not worth failing the request
+      }
     }
     // A 101 carries the socket; rebuilding it for CORS would drop it (and browsers send no CORS preflight for WebSockets).
     return res.status === 101 ? res : finish(res);

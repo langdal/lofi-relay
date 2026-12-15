@@ -1,3 +1,4 @@
+import { prepay } from "../calls";
 import { sha256Hex, timingSafeEqualHex } from "../crypto";
 import type { Env } from "../env";
 import { clientIp, empty, tooMany } from "../http";
@@ -24,7 +25,7 @@ export async function adminAuth(req: Request, env: Env): Promise<"ok" | Response
   if (code !== null) {
     // Guessing the setup code is the one brute-forceable door; throttle it per address.
     const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-    const l = await reg.limit(`${clientIp(req)}:admin-setup`, 30, 60_000);
+    const l = await reg.limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
     if (!l.ok) return tooMany(l.retryAfterMs);
   }
   let ok = code !== null && (await setupCodeMatches(env, code));

@@ -17,7 +17,8 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   const shareOf = (sid: string) => env.SHARE.get(env.SHARE.idFromName(sid));
 
   if (m === "POST" && pathname === "/shares") {
-    const a = await authed(req, reg, "/shares");
+    // Calls: this one, createShare, the Share's init.
+    const a = await authed(req, env, reg, "/shares", 3);
     if ("response" in a) return a.response;
     const sid = await reg.createShare(a.ok.space);
     await shareOf(sid).init(a.ok.space, shareTtlMs(env), sid);
@@ -41,7 +42,8 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   }
 
   if (m === "PUT" && id) {
-    const a = await authed(req, reg, "/shares");
+    // Calls: this one, shareOwner, the quota's two, the Share's write, addShareBytes, the rows count.
+    const a = await authed(req, env, reg, "/shares", 7);
     if ("response" in a) return a.response;
     if (!SHARE_ID.test(id) || (await reg.shareOwner(id)) !== a.ok.space) return empty(404);
     const body = await readBody(req);

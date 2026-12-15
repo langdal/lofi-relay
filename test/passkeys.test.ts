@@ -158,9 +158,13 @@ describe("passkey login", () => {
     stubVerifiers();
     await registerOne("cred-exp");
     const { challenge } = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
-    const { runInDurableObject } = await import("cloudflare:test");
-    await runInDurableObject(reg(), (_i, s) => s.storage.sql.exec("UPDATE challenges SET expires_at = ?", Date.now() - 1));
-    expect((await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-exp") })).status).toBe(401);
+    // Five minutes and a moment later, by the Registry's clock seam.
+    await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => Date.now() + 5 * 60_000 + 1));
+    try {
+      expect((await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-exp") })).status).toBe(401);
+    } finally {
+      await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => Date.now()));
+    }
   });
 
   it("stores the new signature counter", async () => {
@@ -199,6 +203,34 @@ describe("the admin page", () => {
   });
 });
 
+/** Every row of every table in the Registry's database, to compare before and after. */
+const snapshot = () =>
+  runInDurableObject(reg(), (_i, s) => {
+    const tables = s.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite%' ORDER BY name").toArray();
+    return JSON.stringify(tables.map(({ name }) => [name, s.storage.sql.exec(`SELECT * FROM "${name}"`).toArray()]));
+  });
+
+describe("challenges live in Registry memory", () => {
+  it("login/options writes no SQL row, and its challenge still signs in once", async () => {
+    stubVerifiers();
+    await registerOne("cred-mem");
+    const before = await snapshot();
+    expect(before).toContain('"passkeys"');
+    const res = await call("POST", "/admin/api/login/options");
+    expect(res.status).toBe(200);
+    const { challenge } = (await res.json()) as { challenge: string };
+    expect(await snapshot()).toBe(before);
+    expect((await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-mem") })).status).toBe(200);
+    expect((await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-mem") })).status).toBe(401);
+  });
+
+  it("there is no challenges table", async () => {
+    await runInDurableObject(reg(), (_i, s) => {
+      expect(s.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'challenges'").toArray()).toEqual([]);
+    });
+  });
+});
+
 describe("throttling and edge cases", () => {
   it("login/options is 429 with Retry-After once one address burns its bucket, and writes no row then", async () => {
     const frozen = Date.now();
@@ -208,12 +240,9 @@ describe("throttling and edge cases", () => {
       for (let n = 0; n < 20; n++) {
         expect((await call("POST", "/admin/api/login/options", undefined, { "CF-Connecting-IP": addr })).status).toBe(200);
       }
-      const rows = () => runInDurableObject(reg(), (_i, s) => s.storage.sql.exec("SELECT COUNT(*) AS n FROM challenges").one().n as number);
-      const before = await rows();
       const res = await call("POST", "/admin/api/login/options", undefined, { "CF-Connecting-IP": addr });
       expect(res.status).toBe(429);
       expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
-      expect(await rows()).toBe(before);
       // another address is unaffected
       expect((await call("POST", "/admin/api/login/options", undefined, { "CF-Connecting-IP": "203.0.113.78" })).status).toBe(200);
     } finally {

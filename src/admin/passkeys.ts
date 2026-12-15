@@ -4,6 +4,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
+import { prepay } from "../calls";
 import { base64urlToBytes, randomToken, sha256Hex } from "../crypto";
 import type { Env } from "../env";
 import { clientIp, empty, json, tooMany } from "../http";
@@ -49,7 +50,7 @@ function challengeOf(response: unknown): string | null {
 /** Setup-code check for registration, throttled like adminAuth's: this is the brute-forceable door. */
 async function setupCodeOk(req: Request, env: Env, code: unknown): Promise<Response | "ok"> {
   if (typeof code !== "string") return empty(401);
-  const l = await registry(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000);
+  const l = await registry(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
   if (!l.ok) return tooMany(l.retryAfterMs);
   return (await setupCodeMatches(env, code)) ? "ok" : empty(401);
 }
@@ -121,8 +122,8 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "login/options") {
-    // Unauthenticated and it writes a row: throttle per address, sharing login/verify's bucket.
-    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000);
+    // Unauthenticated: throttled per address (sharing login/verify's bucket); the challenge is held in Registry memory, no row.
+    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000, prepay(env, 1));
     if (!l.ok) return tooMany(l.retryAfterMs);
     const options = await generateAuthenticationOptions({ rpID, userVerification: "required" });
     await reg.putChallenge(options.challenge, "login", CHALLENGE_TTL_MS);
@@ -131,7 +132,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "login/verify") {
-    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000);
+    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000, prepay(env, 1));
     if (!l.ok) return tooMany(l.retryAfterMs);
     const body = await bodyOf(req);
     if (!body) return empty(400);

@@ -1,3 +1,4 @@
+import { prepay } from "../calls";
 import type { Env } from "../env";
 import { clientIp, empty } from "../http";
 
@@ -22,10 +23,10 @@ export async function handleBell(req: Request, env: Env): Promise<Response | nul
   const p = parseBellProtocol(req.headers.get("Sec-WebSocket-Protocol"));
   if (!p) return empty(401);
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-  const auth = await reg.authenticate(p.token, clientIp(req), null);
+  // Calls on success: this one and the Household's upgrade.
+  const auth = await reg.access({ token: p.token, ip: clientIp(req), bucket: null, household: true, app: p.app, calls: prepay(env, 2) });
+  if (auth.kind === "no-household") return empty(409);
   if (auth.kind !== "ok") return empty(401);
-  if (!(await reg.household(auth.space))) return empty(409);
-  await reg.learnApp(auth.space, p.app);
 
   const res = await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(auth.space)).fetch(req);
   if (res.status !== 101) return res;

@@ -164,35 +164,47 @@ describe("admin api", () => {
     await runInDurableObject(reg(), (_i, s) => s.storage.sql.exec("DELETE FROM usage"));
     await runDurableObjectAlarm(reg()); // clear pending
     await runInDurableObject(reg(), (_i, s) => s.storage.sql.exec("DELETE FROM usage"));
-    const before = ((await (await get("/usage")).json()) as any).requests;
-    for (let i = 0; i < 5; i++) await me("x");
+    // Read straight from the Registry, which counts nothing itself.
+    const today = async () => (await reg().usageToday()).requests;
+    const before = await today();
+    for (let i = 0; i < 5; i++) await me("x"); // one Registry call each
     await runInDurableObject(reg(), (_i, s) => expect(s.storage.sql.exec("SELECT 1 FROM usage").toArray()).toEqual([]));
-    const mid = ((await (await get("/usage")).json()) as any).requests;
-    expect(mid).toBeGreaterThanOrEqual(before + 5);
+    const mid = await today();
+    expect(mid).toBe(before + 5);
     expect(await runDurableObjectAlarm(reg())).toBe(true);
     await runInDurableObject(reg(), (_i, s) => {
       const rows = s.storage.sql.exec("SELECT day, requests FROM usage").toArray() as { day: string; requests: number }[];
       expect(rows).toHaveLength(1);
-      expect(rows[0]!.requests).toBeGreaterThanOrEqual(mid - before);
+      expect(rows[0]!.requests).toBe(mid + 1); // the alarm is a request too
     });
-    const after = ((await (await get("/usage")).json()) as any).requests;
-    expect(after).toBeGreaterThanOrEqual(mid);
-    expect(after).toBeLessThan(mid + 5);
+    expect(await today()).toBe(mid + 1); // flushed, not counted twice
   });
 
-  it("counts exactly one request per Worker request", async () => {
+  it("counts every Durable Object call a request makes", async () => {
     const a = await attach();
-    const requests = async () => ((await (await get("/usage")).json()) as any).requests;
-    // Reading /usage costs 1 itself (the admin setup-code throttle), so deltas are 1 + the request in between.
+    const requests = async () => (await reg().usageToday()).requests;
     const r0 = await requests();
-    expect((await requests()) - r0).toBe(1);
-    const r1 = await requests();
     const head = await SELF.fetch(`https://relay.test/blobs/${"c".repeat(64)}`, { method: "HEAD", headers: { Authorization: `Bearer ${a.token}`, "CF-Connecting-IP": ip() } });
     expect(head.status).toBe(404);
-    const r2 = await requests();
-    expect(r2 - r1).toBe(2); // the HEAD counted once, not twice
+    const r1 = await requests();
+    expect(r1 - r0).toBe(2); // access + hasBlob
     await me(a.token);
-    expect((await requests()) - r2).toBe(2); // so did /me
+    const r2 = await requests();
+    expect(r2 - r1).toBe(1); // access alone
+    const anon = await SELF.fetch("https://relay.test/me", { headers: { "CF-Connecting-IP": ip() } });
+    expect(anon.status).toBe(401);
+    const r3 = await requests();
+    expect(r3 - r2).toBe(1); // a refused /me still made its one call
+    // A route whose fan-out is not prepaid: limit, adminHouseholds, two per household, then the report.
+    const list = (await (await get("/households")).json()) as { households: unknown[] };
+    expect((await requests()) - r3).toBe(2 + 2 * list.households.length + 1);
+  });
+
+  it("a malformed percent escape in a household or device id is 404, not 500", async () => {
+    const a = await attach();
+    expect((await admin("DELETE", "/households/%E0%A4%A")).status).toBe(404);
+    expect((await get("/households/%E0%A4%A/export")).status).toBe(404);
+    expect((await admin("DELETE", `/households/${a.space}/devices/%E0%A4%A`)).status).toBe(404);
   });
 
   it("unknown household or route is 404", async () => {

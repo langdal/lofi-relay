@@ -1,6 +1,6 @@
+import { prepay } from "../calls";
 import type { Env } from "../env";
-import { empty, json, readBody } from "../http";
-import { authed } from "./membership";
+import { bearerToken, clientIp, empty, json, readBody } from "../http";
 
 const RECORD_ID = /^[A-Za-z0-9_-]{43}$/;
 const PREFIX = "/crypt/records";
@@ -14,11 +14,15 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   if (!((isList && m === "GET") || (isOne && (m === "GET" || m === "PUT")))) return null;
 
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-  const a = await authed(req, reg, "/crypt");
-  if ("response" in a) return a.response;
-  const { space } = a.ok;
-  // Every household row on this relay is encrypted; no row means no encrypted space.
-  if (!(await reg.household(space))) return empty(409);
+  const token = bearerToken(req);
+  if (token === null) return empty(401);
+  const isPut = m === "PUT";
+  // Calls on success: this one, the Household's read or write, and for a PUT the rows count.
+  // Every household row on this relay is encrypted; no row means no encrypted space (409).
+  const a = await reg.access({ token, ip: clientIp(req), bucket: "/crypt", household: true, touch: isPut, calls: prepay(env, isPut ? 3 : 2) });
+  if (a.kind === "no-household") return empty(409);
+  if (a.kind !== "ok") return empty(401);
+  const { space } = a;
 
   const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
   if (isList) return json({ records: await hh.listRecords() });
@@ -47,10 +51,8 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   }
   const body = await readBody(req);
   if (body === "too-large") return empty(413);
-  const r = await hh.putRecord(id, body, ifMatch);
+  const r = await hh.putRecord(id, body, ifMatch); // rings the bell on success
   if (!r.ok) return json({ version: r.version }, 412);
-  await hh.ring(id, r.version);
   await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
-  await reg.touch(space);
   return json({ version: r.version });
 }

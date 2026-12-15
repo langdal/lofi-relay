@@ -1,3 +1,4 @@
+import { uncounted } from "../calls";
 import type { Env } from "../env";
 import { tarEnd, tarEntry, tarPadding } from "../tar";
 
@@ -14,7 +15,10 @@ export function exportHousehold(
 ): ReadableStream<Uint8Array> {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
-  const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(household.id));
+  // The stream outlives the Worker request, so its calls are counted here, not by the request's tally.
+  const raw = uncounted(env);
+  const hh = raw.HOUSEHOLD.get(raw.HOUSEHOLD.idFromName(household.id));
+  let calls = 0;
 
   const pump = async () => {
     const manifest = enc.encode(
@@ -31,6 +35,7 @@ export function exportHousehold(
 
     let cursor: string | null = null;
     for (;;) {
+      calls++;
       const item = await hh.exportNext(cursor);
       if (item === null) break;
       cursor = item.cursor;
@@ -50,6 +55,8 @@ export function exportHousehold(
     }
     await writer.write(tarEnd());
     await writer.close();
+    // The exportNext calls plus this one.
+    await raw.REGISTRY.get(raw.REGISTRY.idFromName("global")).addRequests(calls + 1);
   };
   // A failed export aborts the stream: the body is truncated WITHOUT the two end-of-archive zero blocks.
   // An importer must therefore require the end marker before trusting the archive.
