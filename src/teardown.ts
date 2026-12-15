@@ -6,7 +6,14 @@ import type { Env } from "./env";
  */
 export async function executeTeardown(env: Env, space: string): Promise<void> {
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-  await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space)).wipe();
-  for (const id of await reg.sharesOf(space)) await env.SHARE.get(env.SHARE.idFromName(id)).wipe();
+  const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
+  await hh.wipe();
+  // Each share's row goes right after its wipe, so a retry after a partial run carries on where it stopped.
+  for (const id of await reg.sharesOf(space)) {
+    await env.SHARE.get(env.SHARE.idFromName(id)).wipe();
+    await reg.dropShare(id);
+  }
   await reg.deleteHousehold(space);
+  // Tokens worked until the line above: a write that slipped in after the first wipe must not survive.
+  await hh.wipe();
 }

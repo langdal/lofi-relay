@@ -162,6 +162,8 @@ over 1 MiB is stored in 1,048,576-byte chunks.
 | Member invite TTL | 24 h |
 | Household code TTL | 7 d |
 | Share TTL | 7 d (`SHARE_TTL_MS` overrides) |
+| Open shares per household | 100 |
+| Bell sockets per household | 50 |
 | Household quota | 524288000 bytes, 500 MiB, over records, blobs and shares together (`QUOTA_BYTES` overrides) |
 | Admin session | 12 h |
 
@@ -276,7 +278,7 @@ capabilities. Valid id shape `^[A-Za-z0-9_-]{32,64}$`; blob name
 
 | route | auth | behaviour |
 |---|---|---|
-| `POST /shares` | yes (`/shares` bucket) | **201** `{"id":"<32>"}` |
+| `POST /shares` | yes (`/shares` bucket) | **201** `{"id":"<32>"}`; **409** if the household already has 100 open shares (an acked or expired share frees its place) |
 | `GET /shares/:id` | none | **200** payload; **404** if unknown, badly shaped, swept, or no payload yet. Never consumes. |
 | `GET /shares/:id/blobs/:hash` | none | **200** or **404** |
 | `POST /shares/:id/ack` | none | deletes the share; **always 204** |
@@ -378,9 +380,13 @@ exhaustion).
 A ballot is **ripe** when every current device of the household has accepted
 (stale ids of retracted devices are harmless). It is re-checked after
 `/revoke` and `/leave`. When ripe the teardown runs before the response: the
-household's records, blobs and sockets are wiped, its shares are removed, then
-its credentials, invites, ballot and household row are deleted (credentials
-last, so a crash leaves a redo that is idempotent). The caller's own token
+household's records, blobs and sockets are wiped, its shares are removed (each
+share's registry row right after its contents, so a retry resumes where a
+crashed run stopped), then its credentials, invites, ballot and household row
+are deleted (credentials last, so a crash leaves a redo that is idempotent),
+and finally the household's records and blobs are wiped once more, so a write
+that arrived between the first wipe and the credential delete does not
+survive. The caller's own token
 stops working even though the response is a 200 `complete: true`.
 
 ---

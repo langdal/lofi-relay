@@ -71,6 +71,8 @@ export type JoinResult = { token: string } | "unauthorized" | "not-encrypted";
 const INVITE_TTL_MS = 24 * 3600_000;
 const LIMIT_WINDOW_MS = 60_000;
 const TOUCH_INTERVAL_MS = 10 * 60_000;
+/** Open shares per household; each is a Durable Object a teardown must visit. */
+const MAX_SHARES = 100;
 const APP_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 /** Household ids are client-chosen (the apps use crypto.randomUUID()); anything else is refused as an unknown code. */
 const CELLAR_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -612,8 +614,10 @@ export class Registry extends DurableObject<Env> {
     );
   }
 
-  /** PROTOCOL §5: 24 CSPRNG bytes, base64url, so 32 characters. */
-  createShare(space: string): string {
+  /** PROTOCOL §5: 24 CSPRNG bytes, base64url, so 32 characters. Null (409) when the household already has MAX_SHARES open. */
+  createShare(space: string): string | null {
+    const open = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM shares WHERE space = ?", space).one().n;
+    if (open >= MAX_SHARES) return null;
     this.count("rows", 1);
     const id = randomShareId();
     this.ctx.storage.sql.exec("INSERT INTO shares (id, space, bytes, created_at) VALUES (?, ?, 0, ?)", id, space, Date.now());

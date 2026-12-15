@@ -177,4 +177,82 @@ describe("teardown ballot", () => {
     await executeTeardown(env, a.space);
     expect((await me(a.token)).status).toBe(401);
   });
+
+});
+
+/** `ns` with `method` on every stub replaced by `wrap(real, ...args)`. */
+function intercept<N extends object>(ns: N, method: string, wrap: (real: (...a: unknown[]) => Promise<unknown>, ...args: unknown[]) => Promise<unknown>): N {
+  return new Proxy(ns, {
+    get(t, p) {
+      const v = Reflect.get(t, p);
+      if (p !== "get") return typeof v === "function" ? v.bind(t) : v;
+      return (...a: unknown[]) => {
+        const stub = (t as unknown as { get: (...x: unknown[]) => Record<string, (...x: unknown[]) => Promise<unknown>> }).get(...a);
+        return new Proxy(stub, {
+          get(st, q) {
+            if (q === method) return (...args: unknown[]) => wrap((...x: unknown[]) => st[method]!(...x), ...args);
+            return Reflect.get(st, q);
+          },
+        });
+      };
+    },
+  });
+}
+
+describe("teardown completeness", () => {
+  it("a retried teardown converges: each share's row is dropped right after it is wiped", async () => {
+    const a = await attach();
+    for (let i = 0; i < 6; i++) expect((await authPost("/shares", a.token)).status).toBe(201);
+    expect(await reg().sharesOf(a.space)).toHaveLength(6);
+    // A run that dies at the fourth share's wipe.
+    let wipes = 0;
+    const failing = {
+      ...env,
+      SHARE: intercept(env.SHARE, "wipe", async (real) => {
+        if (++wipes === 4) throw new Error("crash");
+        return real();
+      }),
+    } as typeof env;
+    await expect(executeTeardown(failing, a.space)).rejects.toThrow();
+    expect(await reg().sharesOf(a.space)).toHaveLength(3);
+    expect(await reg().household(a.space)).not.toBeNull();
+    await executeTeardown(env, a.space);
+    expect(await reg().sharesOf(a.space)).toEqual([]);
+    expect(await reg().household(a.space)).toBeNull();
+  });
+
+  it("a household holds at most 100 open shares: the 101st POST /shares is 409", async () => {
+    const a = await attach();
+    for (let i = 0; i < 100; i++) await reg().createShare(a.space);
+    expect((await authPost("/shares", a.token)).status).toBe(409);
+    expect(await reg().sharesOf(a.space)).toHaveLength(100);
+    // Another household is unaffected, and an acked share frees a place.
+    const other = await attach();
+    expect((await authPost("/shares", other.token)).status).toBe(201);
+    const first = (await reg().sharesOf(a.space))[0]!;
+    expect((await SELF.fetch(`https://relay.test/shares/${first}/ack`, { method: "POST" })).status).toBe(204);
+    expect((await authPost("/shares", a.token)).status).toBe(201);
+  }, 30_000);
+
+  it("a record written after the first wipe is gone after the teardown", async () => {
+    const a = await attach();
+    const id = rid();
+    let first = true;
+    const racing = {
+      ...env,
+      HOUSEHOLD: intercept(env.HOUSEHOLD, "wipe", async (real) => {
+        const r = await real();
+        if (first) {
+          first = false;
+          // A write that slipped in between the first wipe and the credential delete.
+          await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.space)).putRecord(id, new Uint8Array([1, 2, 3]), null);
+        }
+        return r;
+      }),
+    } as typeof env;
+    await executeTeardown(racing, a.space);
+    expect(await reg().household(a.space)).toBeNull();
+    const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.space));
+    expect(await hh.listRecords()).toEqual([]);
+  });
 });
