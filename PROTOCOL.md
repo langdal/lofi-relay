@@ -56,14 +56,14 @@ differences from the Node relay are collected in section 11.
   for the passkey routes (section 9.2). On a passkey route the rate-limit
   bucket is taken before the body is read; a body that is not a JSON object
   is **400** there.
-- Records are not counted against the quota (section 2.5); the cap is their
-  only limit.
+- Records count toward the household quota (section 2.4), as blobs and
+  shares do; a record PUT can be **413** `quota_exceeded`.
 
 ### 0.4 Error envelope
 
 - Empty-body refusals: 400, 401, 404, 409, 413 (size), 426, 429.
-- JSON refusals: the 412 on records (2.3), the 413 `quota_exceeded` on blobs
-  and shares (4, 5), and a few recovery responses (10).
+- JSON refusals: the 412 on records (2.3), the 413 `quota_exceeded` on
+  records, blobs and shares (2.4, 4, 5), and a few recovery responses (10).
 - JSON responses use `content-type: application/json`. Byte responses use
   `content-type: application/octet-stream`, except blob GET (section 4).
 - A rate-limit refusal is **429** with `Retry-After: <seconds>` (at least 1)
@@ -162,7 +162,7 @@ over 1 MiB is stored in 1,048,576-byte chunks.
 | Member invite TTL | 24 h |
 | Household code TTL | 7 d |
 | Share TTL | 7 d (`SHARE_TTL_MS` overrides) |
-| Household quota | 524288000 bytes, 500 MiB, over blobs plus shares (`QUOTA_BYTES` overrides) |
+| Household quota | 524288000 bytes, 500 MiB, over records, blobs and shares together (`QUOTA_BYTES` overrides) |
 | Admin session | 12 h |
 
 An unset, empty or non-numeric `QUOTA_BYTES` / `SHARE_TTL_MS` is the default.
@@ -209,9 +209,14 @@ Order of checks:
 - Only an accepted write rings the bell with `{id, version}`; a 412 never does.
 - Body any length including 0, up to 28 MiB (a larger one is 413).
 
-### 2.4 No quota on records
+### 2.4 Quota
 
-The quota counts blob bytes plus share bytes only.
+A record PUT whose version matches is then checked against the household
+quota, in the same transaction as the write: `used - <this record's stored
+size> + body bytes > max` is **413** with the same JSON refusal as a blob
+(section 4), and nothing is written. `used` is the household's stored record
+and blob bytes plus its share bytes, so overwriting a record with one of the
+same size always fits, and a version mismatch is still **412** first.
 
 ---
 
@@ -259,7 +264,7 @@ ciphertext, so the relay cannot and does not check the content hash.
 `Content-Type: application/json`, `X-Cellar-Quota-Bytes: <remaining>` and
 `{"error":"quota_exceeded","usedBytes":<used>,"maxBytes":<max>}`. The incoming
 size is counted even when the blob already exists. `used` is the household's
-actual stored blob bytes plus its share bytes, so deleting reduces it.
+actual stored record and blob bytes plus its share bytes, so deleting reduces it.
 
 ---
 
@@ -518,7 +523,8 @@ next device to register one becomes the new recovery proof.
   `recoveryClaim`).
 - Rate-limit state is shared across Worker instances, in the registry's
   memory (an eviction resets it); the Node relay's buckets are per process.
-- Blob quota is the measured storage (blobs plus shares), so it falls when
-  data is removed; the Node relay's in-memory figure only drifted up.
+- The quota is the measured storage (records, blobs and shares), so it falls
+  when data is removed; the Node relay's in-memory figure only drifted up, and
+  it did not count records.
 - Share expiry is a per-share alarm, not an hourly sweep.
 - CORS echoes any origin unless `ALLOWED_ORIGINS` is set.

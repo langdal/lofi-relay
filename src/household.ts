@@ -6,6 +6,10 @@ export type ExportItem =
   | { cursor: string; kind: "record"; name: string; version: number; bytes: Uint8Array }
   | { cursor: string; kind: "blob"; name: string; bytes: Uint8Array };
 
+/** What a write must fit in: `otherBytes` stored elsewhere (the household's shares) and the household's `max`. */
+export type Quota = { otherBytes: number; max: number };
+export type RecordWrite = { ok: boolean; version: number } | { overQuota: number };
+
 /** A household's devices each hold one or two sockets; more than this is not a household. */
 const MAX_SOCKETS = 50;
 
@@ -79,19 +83,26 @@ export class Household extends DurableObject<Env> {
   /**
    * PROTOCOL §2.3: `ifMatch` null means "create"; a missing record is at version 0.
    * A successful write rings the bell in the same call, so a PUT costs one Household request.
+   * With `quota`, checked after the version: the household's stored bytes (blobs and records, this
+   * record's old size taken out) plus `otherBytes` (its shares) plus this body must fit in `max`;
+   * otherwise nothing is written and `overQuota` is the bytes in use.
    */
-  putRecord(id: string, bytes: Uint8Array, ifMatch: number | null): { ok: boolean; version: number } {
-    const r = this.writeRecord(id, bytes, ifMatch);
-    if (r.ok) this.ring(id, r.version);
+  putRecord(id: string, bytes: Uint8Array, ifMatch: number | null, quota?: Quota): RecordWrite {
+    const r = this.writeRecord(id, bytes, ifMatch, quota);
+    if ("ok" in r && r.ok) this.ring(id, r.version);
     return r;
   }
 
-  private writeRecord(id: string, bytes: Uint8Array, ifMatch: number | null): { ok: boolean; version: number } {
+  private writeRecord(id: string, bytes: Uint8Array, ifMatch: number | null, quota?: Quota): RecordWrite {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
-      const row = sql.exec("SELECT version FROM records WHERE id = ?", id).toArray()[0] as { version: number } | undefined;
+      const row = sql.exec("SELECT version, size FROM records WHERE id = ?", id).toArray()[0] as { version: number; size: number } | undefined;
       const current = row?.version ?? 0;
       if (current !== (ifMatch ?? 0)) return { ok: false, version: current };
+      if (quota) {
+        const used = this.storedBytes() + quota.otherBytes;
+        if (used - (row?.size ?? 0) + bytes.byteLength > quota.max) return { overQuota: used };
+      }
       const version = current + 1;
       writeChunks(sql, "record_chunks", id, bytes);
       sql.exec(
@@ -102,6 +113,11 @@ export class Household extends DurableObject<Env> {
       );
       return { ok: true, version };
     });
+  }
+
+  /** Everything this household stores that counts against its quota: records and blobs. */
+  storedBytes(): number {
+    return this.recordBytes() + this.blobBytes();
   }
 
   recordBytes(): number {
@@ -123,15 +139,15 @@ export class Household extends DurableObject<Env> {
 
   /**
    * Write-once: an existing hash is never overwritten (PROTOCOL §4). With `quota`, the household's
-   * blob bytes plus `otherBytes` (its shares) plus this body must fit in `max`, checked in the same
+   * stored bytes (blobs and records) plus `otherBytes` (its shares) plus this body must fit in `max`, checked in the same
    * transaction as the write; otherwise nothing is written and `overQuota` is the bytes in use.
    * Checked even for a hash already stored, as the Node relay does.
    */
-  putBlob(hash: string, bytes: Uint8Array, quota?: { otherBytes: number; max: number }): "stored" | "exists" | { overQuota: number } {
+  putBlob(hash: string, bytes: Uint8Array, quota?: Quota): "stored" | "exists" | { overQuota: number } {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
       if (quota) {
-        const used = this.blobBytes() + quota.otherBytes;
+        const used = this.storedBytes() + quota.otherBytes;
         if (used + bytes.byteLength > quota.max) return { overQuota: used };
       }
       if (sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0) return "exists";

@@ -1,6 +1,7 @@
 import { prepay } from "../calls";
 import type { Env } from "../env";
 import { bearerToken, clientIp, empty, json, readBody, tooMany } from "../http";
+import { quotaBytes, quotaRefusal } from "../quota";
 
 const RECORD_ID = /^[A-Za-z0-9_-]{43}$/;
 const PREFIX = "/crypt/records";
@@ -29,6 +30,7 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
     bucket: null,
     household: true,
     touch: isPut,
+    shareBytes: isPut,
     calls: prepay(env, isPut ? 3 : 2),
   });
   if (a.kind === "limited") return tooMany(a.retryAfterMs);
@@ -63,7 +65,10 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   }
   const body = await readBody(req);
   if (body === "too-large") return empty(413);
-  const r = await hh.putRecord(id, body, ifMatch); // rings the bell on success
+  // Quota: records and blobs (counted in the Household, with the write) plus shares (from `access`).
+  const max = quotaBytes(env);
+  const r = await hh.putRecord(id, body, ifMatch, { otherBytes: a.shareBytes ?? 0, max }); // rings the bell on success
+  if ("overQuota" in r) return quotaRefusal(r.overQuota, max);
   if (!r.ok) return json({ version: r.version }, 412);
   await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
   return json({ version: r.version });

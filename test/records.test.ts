@@ -1,5 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker from "../src/index";
 import { attach, ip } from "./helpers";
 
 const id = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -157,4 +158,55 @@ describe("records", () => {
       await (runInDurableObject as any)(reg, (i: any) => void (i.now = () => Date.now()));
     }
   }, 30_000);
+
+  describe("quota", () => {
+    const small = { ...env, QUOTA_BYTES: "1000" } as typeof env;
+    const send = (method: string, path: string, token: string, body?: Uint8Array, extra: Record<string, string> = {}) =>
+      worker.fetch(
+        new Request(`https://relay.test${path}`, { method, body, headers: { Authorization: `Bearer ${token}`, "CF-Connecting-IP": ip(), ...extra } }),
+        small,
+        {} as ExecutionContext,
+      );
+    const hex = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+    it("a record PUT over the household quota is 413 with the quota refusal, and writes nothing", async () => {
+      const { token } = await attach();
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(600))).status).toBe(200);
+      const r = id();
+      const res = await send("PUT", `/crypt/records/${r}`, token, new Uint8Array(500));
+      expect(res.status).toBe(413);
+      expect(res.headers.get("x-cellar-quota-bytes")).toBe("400");
+      expect(await res.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":1000}');
+      expect((await get(`/${r}`, token)).status).toBe(404);
+    });
+
+    it("overwriting a record counts only the difference: same size at the limit is 200, one byte more is 413", async () => {
+      const { token } = await attach();
+      const r = id();
+      expect((await send("PUT", `/crypt/records/${r}`, token, new Uint8Array(1000))).status).toBe(200);
+      expect((await send("PUT", `/crypt/records/${r}`, token, new Uint8Array(1000), { "If-Match": "1" })).status).toBe(200);
+      expect((await send("PUT", `/crypt/records/${r}`, token, new Uint8Array(1001), { "If-Match": "2" })).status).toBe(413);
+      expect((await send("PUT", `/crypt/records/${r}`, token, new Uint8Array(10), { "If-Match": "2" })).status).toBe(200);
+    });
+
+    it("record bytes and blob bytes are limited together", async () => {
+      const { token } = await attach();
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(600))).status).toBe(200);
+      const over = await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(500));
+      expect(over.status).toBe(413);
+      expect(await over.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":1000}');
+      expect((await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(400))).status).toBe(204);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(1))).status).toBe(413);
+    });
+
+    it("share bytes count against a record PUT too", async () => {
+      const { token } = await attach();
+      const sid = ((await (await send("POST", "/shares", token)).json()) as { id: string }).id;
+      expect((await send("PUT", `/shares/${sid}`, token, new Uint8Array(700))).status).toBe(204);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(400))).status).toBe(413);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(300))).status).toBe(200);
+      // And records count against a share PUT.
+      expect((await send("PUT", `/shares/${sid}/blobs/${hex()}`, token, new Uint8Array(1))).status).toBe(413);
+    });
+  });
 });

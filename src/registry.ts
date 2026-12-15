@@ -46,7 +46,7 @@ export type AccessRequest = {
   app?: string;
   /** Include the `/me` body; a device gone since authenticating is "unauthorized". */
   me?: boolean;
-  /** Include the household's share bytes (for the blob quota). */
+  /** Include the household's share bytes (for the blob and record quota). */
   shareBytes?: boolean;
   /** Durable Object calls the request makes on success, this one included (see calls.ts). */
   calls: number;
