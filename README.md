@@ -13,6 +13,14 @@ accounts.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/langdal/lofi-relay)
 
+> **Already running a copy deployed before 2026-12-15?** The update workflow
+> itself changed that day (its checkout step is pinned to a fixed version, and
+> a run now lists the files an update changes before it commits). The **Update
+> relay** run cannot change workflow files, so copy
+> [`.github/workflows/update.yml`](.github/workflows/update.yml) into your copy
+> by hand (on GitHub: open that file in your copy, press the pencil, paste,
+> commit). Everything else updates as usual.
+
 ## Set it up
 
 1. **Create a GitHub account** at <https://github.com/signup> if you do not
@@ -124,7 +132,8 @@ Changing the setup code does not touch anyone's data or devices.
 The deploy button puts a copy of the relay in your own GitHub account. To bring
 in a newer version, open that copy on GitHub, choose **Actions**, pick **Update
 relay** in the list on the left and press **Run workflow**. The relay rebuilds
-itself in a minute or two. GitHub may ask you to enable Actions on your copy
+itself in a minute or two. The run's **Show what the update changes** step
+lists the files the update changes, before anything is committed. GitHub may ask you to enable Actions on your copy
 the first time; press the green button to allow it.
 
 The update replaces the relay's code with the latest version. Any edits you made

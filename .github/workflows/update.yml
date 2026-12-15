@@ -15,14 +15,18 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Pinned to a commit: a moved tag cannot change what runs with this copy's write token.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      - name: Fetch the latest lofi-relay
+        run: git fetch "$UPSTREAM" main
+      - name: Show what the update changes
+        run: git diff --stat HEAD FETCH_HEAD
       - name: Mirror the latest lofi-relay
         run: |
           git config user.name "lofi-relay update"
           git config user.email "actions@users.noreply.github.com"
-          git fetch "$UPSTREAM" main
           # Make everything outside .github/workflows match upstream, deletions included.
           # (A token may not change workflow files, so those stay as they are in your copy.)
           git rm -r -q --cached --ignore-unmatch -- . ':!.github/workflows'
