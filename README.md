@@ -97,7 +97,9 @@ recovery** for the old household on the admin page.
 Cloudflare's free plan is generous for a family. Each day it allows roughly
 100,000 requests and 100,000 database writes to your relay, and 5 GB of storage
 in total. Each household on this relay can store up to 500 MiB, its
-records and photos together.
+records and photos together. Photos stop at 95% of that, so the last 5% is
+kept for the household's text: when the photos have filled it up, new photos
+wait but your changes keep syncing.
 
 If a daily limit runs out, the relay simply stops answering until the counters
 reset at midnight UTC (that is 01:00 or 02:00 in Denmark). Nothing is lost and

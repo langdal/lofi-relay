@@ -1,7 +1,7 @@
 import { prepay } from "../calls";
 import type { Env } from "../env";
 import { bearerToken, clientIp, empty, readBody, tooMany, wellFormedToken } from "../http";
-import { quotaBytes, quotaRefusal } from "../quota";
+import { blobQuotaBytes, quotaRefusal } from "../quota";
 
 const BLOB_ID = /^[0-9a-f]{64}$/;
 const PREFIX = "/blobs/";
@@ -45,7 +45,8 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   const body = await readBody(req);
   if (body === "too-large") return empty(413);
   // Quota: blobs (counted in the Household, with the write) plus shares (from `access`).
-  const max = quotaBytes(env);
+  // Blobs stop 5% short of the quota, which stays for records (quota.ts).
+  const max = blobQuotaBytes(env);
   const r = await hh.putBlob(id, body, { otherBytes: auth.shareBytes ?? 0, max });
   if (typeof r === "object") return quotaRefusal(r.overQuota, max);
   await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);

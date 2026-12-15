@@ -13,6 +13,14 @@ function numberVar(v: string | undefined, fallback: number): number {
 }
 
 export const quotaBytes = (env: Env): number => numberVar(env.QUOTA_BYTES, DEFAULT_QUOTA_BYTES);
+/**
+ * The limit for blobs and shares: the quota less a 5% reserve that only records may use, so a
+ * household whose photos have filled it still syncs its documents.
+ */
+export const blobQuotaBytes = (env: Env): number => {
+  const max = quotaBytes(env);
+  return max - Math.floor(max * 0.05);
+};
 export const shareTtlMs = (env: Env): number => numberVar(env.SHARE_TTL_MS, DEFAULT_SHARE_TTL_MS);
 
 /** PROTOCOL §4: 413 with the remaining bytes in a header and the figures in the body. */

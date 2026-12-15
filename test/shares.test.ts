@@ -135,8 +135,9 @@ describe("shares", () => {
     expect((await call("PUT", `/shares/${id}`, token, bytes(600), small)).status).toBe(204);
     const res = await call("PUT", `/shares/${id}/blobs/${hex()}`, token, bytes(500), small);
     expect(res.status).toBe(413);
-    expect(res.headers.get("x-cellar-quota-bytes")).toBe("400");
-    expect(await res.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":1000}');
+    // Was 400 of 1000: photos and shares now stop at 95% (950), the rest is kept for records.
+    expect(res.headers.get("x-cellar-quota-bytes")).toBe("350");
+    expect(await res.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":950}');
     await call("POST", `/shares/${id}/ack`, null);
     const id2 = await create(token, small);
     expect((await call("PUT", `/shares/${id2}`, token, bytes(900), small)).status).toBe(204);

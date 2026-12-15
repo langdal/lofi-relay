@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 import { empty, json, readBody } from "../http";
-import { quotaBytes, quotaRefusal, shareTtlMs } from "../quota";
+import { blobQuotaBytes, quotaRefusal, shareTtlMs } from "../quota";
 import { authed } from "./membership";
 
 const SHARE_ID = /^[A-Za-z0-9_-]{32,64}$/;
@@ -60,7 +60,8 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     if (body === "too-large") return empty(413);
     // Counted even when the write overwrites, as the Node relay does. A blob or record PUT running
     // at the same moment is not part of this reservation: together they may pass the quota by at most one request's bytes.
-    const max = quotaBytes(env);
+    // Shares stop 5% short of the quota, as blobs do; the rest is for records.
+    const max = blobQuotaBytes(env);
     const householdBytes = await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.ok.space)).storedBytes();
     const r = await reg.reserveShareBytes(a.ok.space, id, body.byteLength, max, householdBytes);
     if (!r.ok) return "gone" in r ? empty(404) : quotaRefusal(r.used, max);

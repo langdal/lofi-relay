@@ -81,8 +81,9 @@ describe("blobs", () => {
     const res = await call("PUT", hex(), token, bytes(500), ip(), small);
     expect(res.status).toBe(413);
     expect(res.headers.get("content-type")).toBe("application/json");
-    expect(res.headers.get("x-cellar-quota-bytes")).toBe("400");
-    expect(await res.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":1000}');
+    // Was 400 of 1000: photos and shares now stop at 95% (950), the rest is kept for records.
+    expect(res.headers.get("x-cellar-quota-bytes")).toBe("350");
+    expect(await res.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":950}');
   });
 
   it("counts an existing hash against the quota, and another household has its own", async () => {

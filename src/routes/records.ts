@@ -65,7 +65,7 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   }
   const body = await readBody(req);
   if (body === "too-large") return empty(413);
-  // Quota: records and blobs (counted in the Household, with the write) plus shares (from `access`).
+  // Quota: the full quota (blobs and shares stop at 95%, so records keep syncing); records and blobs (counted in the Household, with the write) plus shares (from `access`).
   const max = quotaBytes(env);
   const r = await hh.putRecord(id, body, ifMatch, { otherBytes: a.shareBytes ?? 0, max }); // rings the bell on success
   if ("overQuota" in r) return quotaRefusal(r.overQuota, max);

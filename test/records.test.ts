@@ -196,9 +196,30 @@ describe("records", () => {
       expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(600))).status).toBe(200);
       const over = await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(500));
       expect(over.status).toBe(413);
-      expect(await over.text()).toBe('{"error":"quota_exceeded","usedBytes":600,"maxBytes":1000}');
-      expect((await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(400))).status).toBe(204);
+      expect((await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(300))).status).toBe(204);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(101))).status).toBe(413);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(100))).status).toBe(200);
+    });
+
+    it("photos stop at 95% of the quota so records keep syncing: a blob past 950 is 413, a record up to 1000 is 200", async () => {
+      const { token } = await attach();
+      expect((await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(900))).status).toBe(204);
+      const blob = await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(51));
+      expect(blob.status).toBe(413);
+      // The refusal names the limit photos hit: 950 of the 1000, so 50 bytes of photo room remain.
+      expect(blob.headers.get("x-cellar-quota-bytes")).toBe("50");
+      expect(await blob.text()).toBe('{"error":"quota_exceeded","usedBytes":900,"maxBytes":950}');
+      expect((await send("PUT", `/blobs/${hex()}`, token, new Uint8Array(50))).status).toBe(204);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(50))).status).toBe(200);
       expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(1))).status).toBe(413);
+    });
+
+    it("share bytes stop at 95% too", async () => {
+      const { token } = await attach();
+      const sid = ((await (await send("POST", "/shares", token)).json()) as { id: string }).id;
+      expect((await send("PUT", `/shares/${sid}`, token, new Uint8Array(951))).status).toBe(413);
+      expect((await send("PUT", `/shares/${sid}`, token, new Uint8Array(950))).status).toBe(204);
+      expect((await send("PUT", `/crypt/records/${id()}`, token, new Uint8Array(50))).status).toBe(200);
     });
 
     it("share bytes count against a record PUT too", async () => {

@@ -61,7 +61,9 @@ differences from the Node relay are collected in section 11.
   bucket is taken before the body is read; a body that is not a JSON object
   is **400** there.
 - Records count toward the household quota (section 2.4), as blobs and
-  shares do; a record PUT can be **413** `quota_exceeded`.
+  shares do; a record PUT can be **413** `quota_exceeded`. Blobs and shares
+  stop at 95% of the quota (`max - floor(max * 5%)`); only records may use the
+  last 5%, so text keeps syncing when photos have filled the household.
 
 ### 0.4 Error envelope
 
@@ -172,7 +174,7 @@ over 1 MiB is stored in 1,048,576-byte chunks.
 | Share TTL | 7 d (`SHARE_TTL_MS` overrides) |
 | Open shares per household | 100 |
 | Bell sockets per household | 50 |
-| Household quota | 524288000 bytes, 500 MiB, over records, blobs and shares together (`QUOTA_BYTES` overrides) |
+| Household quota | 524288000 bytes, 500 MiB, over records, blobs and shares together (`QUOTA_BYTES` overrides); blobs and shares stop at 95% of it |
 | Admin session | 12 h |
 
 An unset, empty or non-numeric `QUOTA_BYTES` / `SHARE_TTL_MS` is the default.
@@ -226,7 +228,8 @@ Order of checks:
 A record PUT whose version matches is then checked against the household
 quota, in the same transaction as the write: `used - <this record's stored
 size> + body bytes > max` is **413** with the same JSON refusal as a blob
-(section 4), and nothing is written. `used` is the household's stored record
+(section 4), and nothing is written. `max` is the full quota here: the last
+5% is kept free of blobs and shares for records. `used` is the household's stored record
 and blob bytes plus its share bytes, so overwriting a record with one of the
 same size always fits, and a version mismatch is still **412** first.
 
@@ -281,6 +284,9 @@ ciphertext, so the relay cannot and does not check the content hash.
 `{"error":"quota_exceeded","usedBytes":<used>,"maxBytes":<max>}`. The incoming
 size is counted even when the blob already exists. `used` is the household's
 actual stored record and blob bytes plus its share bytes, so deleting reduces it.
+For blobs and shares `max` is 95% of the quota (`quota - floor(quota * 5%)`),
+and the refusal reports that limit: `maxBytes` is it and the header is what is
+left below it. The rest is kept for records (section 2.4).
 
 ---
 
