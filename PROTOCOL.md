@@ -51,6 +51,11 @@ differences from the Node relay are collected in section 11.
 - A declared `Content-Length` above the cap gets **413** before the body is
   read. A streamed body that crosses the cap is also **413**. The 413 has an
   empty body.
+- Routes that take a JSON body have a smaller cap, enforced the same way:
+  **16 KiB** for the credential and recovery routes (sections 6, 10), **64 KiB**
+  for the passkey routes (section 9.2). On a passkey route the rate-limit
+  bucket is taken before the body is read; a body that is not a JSON object
+  is **400** there.
 - Records are not counted against the quota (section 2.5); the cap is their
   only limit.
 

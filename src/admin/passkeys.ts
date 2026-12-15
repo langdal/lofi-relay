@@ -7,7 +7,7 @@ import {
 import { prepay } from "../calls";
 import { base64urlToBytes, randomToken, sha256Hex } from "../crypto";
 import type { Env } from "../env";
-import { clientIp, empty, json, tooMany } from "../http";
+import { clientIp, empty, json, readBody, tooMany } from "../http";
 import { adminAuth, cookie, setupCodeMatches } from "./auth";
 
 /** The cryptographic half of WebAuthn, behind a hook so tests can run without a real authenticator. */
@@ -24,12 +24,18 @@ const MAX_NAME = 60;
 
 const registry = (env: Env) => env.REGISTRY.get(env.REGISTRY.idFromName("global"));
 
-async function bodyOf(req: Request): Promise<Record<string, unknown> | null> {
+/** A WebAuthn response is a few KiB; nothing larger is read into memory. */
+const MAX_BODY = 64 * 1024;
+
+/** The JSON object body, or the refusal: 413 over MAX_BODY (counted as it streams), 400 for anything but a JSON object. */
+async function bodyOf(req: Request): Promise<Record<string, unknown> | Response> {
+  const raw = await readBody(req, MAX_BODY);
+  if (raw === "too-large") return empty(413);
   try {
-    const v = await req.json();
-    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    const v: unknown = JSON.parse(new TextDecoder().decode(raw));
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : empty(400);
   } catch {
-    return null;
+    return empty(400);
   }
 }
 
@@ -47,11 +53,17 @@ function challengeOf(response: unknown): string | null {
   }
 }
 
-/** Setup-code check for registration, throttled like adminAuth's: this is the brute-forceable door. */
+/** The admin-setup bucket, shared with adminAuth's: the setup code is the brute-forceable door. */
+async function setupBucket(req: Request, env: Env): Promise<Response | null> {
+  const l = await registry(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
+  return l.ok ? null : tooMany(l.retryAfterMs);
+}
+
+/** Setup-code check for registration options (the code is a header), throttled by setupBucket. */
 async function setupCodeOk(req: Request, env: Env, code: unknown): Promise<Response | "ok"> {
   if (typeof code !== "string") return empty(401);
-  const l = await registry(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
-  if (!l.ok) return tooMany(l.retryAfterMs);
+  const hit = await setupBucket(req, env);
+  if (hit) return hit;
   return (await setupCodeMatches(env, code)) ? "ok" : empty(401);
 }
 
@@ -96,10 +108,12 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "passkeys/register/verify") {
+    // The code is in the body, so the bucket is taken before the body is read.
+    const hit = await setupBucket(req, env);
+    if (hit) return hit;
     const body = await bodyOf(req);
-    if (!body) return empty(400);
-    const ok = await setupCodeOk(req, env, body.setupCode);
-    if (ok !== "ok") return ok;
+    if (body instanceof Response) return body;
+    if (typeof body.setupCode !== "string" || !(await setupCodeMatches(env, body.setupCode))) return empty(401);
     const challenge = challengeOf(body.response);
     if (!challenge || !(await reg.consumeChallenge(challenge, "register"))) return empty(401);
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, MAX_NAME) : "passkey";
@@ -135,7 +149,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
     const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000, prepay(env, 1));
     if (!l.ok) return tooMany(l.retryAfterMs);
     const body = await bodyOf(req);
-    if (!body) return empty(400);
+    if (body instanceof Response) return body;
     const challenge = challengeOf(body.response);
     if (!challenge || !(await reg.consumeChallenge(challenge, "login"))) return empty(401);
     const id = (body.response as { id?: unknown }).id;

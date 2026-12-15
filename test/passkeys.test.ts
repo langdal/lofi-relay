@@ -273,3 +273,63 @@ describe("throttling and edge cases", () => {
     expect((await call("DELETE", "/admin/api/passkeys/%E0%A4%A", undefined, { "X-Setup-Code": SETUP })).status).toBe(404);
   });
 });
+
+/** A body of `total` bytes produced on demand, so a test can see how much of it the relay pulled. */
+function streamed(total: number, chunk = 64 * 1024) {
+  let sent = 0;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(c) {
+        if (sent >= total) return c.close();
+        const n = Math.min(chunk, total - sent);
+        sent += n;
+        c.enqueue(new Uint8Array(n).fill(0x20));
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { stream, sent: () => sent };
+}
+const streamCall = (path: string, body: ReadableStream<Uint8Array>, headers: Record<string, string> = {}) =>
+  worker.fetch(
+    new Request(`${ORIGIN}${path}`, { method: "POST", headers: { "CF-Connecting-IP": ip(), "X-Admin": "1", ...headers }, body }),
+    env,
+    {} as ExecutionContext,
+  );
+
+describe("bounded passkey bodies", () => {
+  for (const path of ["/admin/api/passkeys/register/verify", "/admin/api/login/verify"]) {
+    it(`${path}: a 30 MiB chunked body with no Content-Length is 413 after at most 64 KiB and a chunk`, async () => {
+      const body = streamed(30 * 1024 * 1024);
+      const res = await streamCall(path, body.stream);
+      expect(res.status).toBe(413);
+      expect(body.sent()).toBeLessThanOrEqual(64 * 1024 + 64 * 1024);
+    });
+  }
+
+  it("invalid JSON is 400", async () => {
+    const res = await call("POST", "/admin/api/login/verify", undefined, {});
+    expect(res.status).toBe(400);
+    const bad = await worker.fetch(
+      new Request(`${ORIGIN}/admin/api/passkeys/register/verify`, { method: "POST", headers: { "CF-Connecting-IP": ip(), "X-Admin": "1" }, body: "{nope" }),
+      env,
+      {} as ExecutionContext,
+    );
+    expect(bad.status).toBe(400);
+  });
+
+  it("register/verify takes the admin-setup bucket before it reads the body", async () => {
+    const frozen = Date.now();
+    await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => frozen));
+    try {
+      const addr = "203.0.113.91";
+      for (let n = 0; n < 30; n++) expect((await reg().limit(`${addr}:admin-setup`, 30, 60_000, 1)).ok).toBe(true);
+      const body = streamed(1024);
+      const res = await streamCall("/admin/api/passkeys/register/verify", body.stream, { "CF-Connecting-IP": addr });
+      expect(res.status).toBe(429);
+      expect(body.sent()).toBe(0);
+    } finally {
+      await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => Date.now()));
+    }
+  });
+});

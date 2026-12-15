@@ -127,6 +127,19 @@ describe("/household-invite", () => {
   });
 });
 
+describe("bounded JSON bodies", () => {
+  it("a body over 16 KiB is 413 at the JSON routes (membership and recovery)", async () => {
+    const big = JSON.stringify({ code: "x".repeat(20 * 1024) });
+    for (const path of ["/invite/redeem", "/household-invite/redeem", "/bootstrap", "/recovery/claim"]) {
+      const res = await SELF.fetch(`https://relay.test${path}`, { method: "POST", headers: { "CF-Connecting-IP": ip() }, body: big });
+      expect(res.status, path).toBe(413);
+    }
+    // Just under the cap still parses (and is simply an unknown code).
+    const fits = JSON.stringify({ code: "x".repeat(16 * 1024 - 20) });
+    expect((await SELF.fetch("https://relay.test/invite/redeem", { method: "POST", headers: { "CF-Connecting-IP": ip() }, body: fits })).status).toBe(401);
+  });
+});
+
 describe("invites, devices, revoke, leave", () => {
   it("invites a second device into the same space and lists both", async () => {
     const { space, token } = await attach();

@@ -10,8 +10,11 @@ const HOUSEHOLD_CODE_TTL_MS = 7 * 24 * 3600_000;
 type Stub = DurableObjectStub<Registry>;
 type Parsed = { body: Record<string, unknown> } | { response: Response };
 
+/** The JSON routes' bodies are a few short strings; nothing larger is read into memory. */
+const MAX_JSON_BODY = 16 * 1024;
+
 async function parse(req: Request): Promise<Parsed> {
-  const raw = await readBody(req);
+  const raw = await readBody(req, MAX_JSON_BODY);
   if (raw === "too-large") return { response: empty(413) };
   try {
     const v: unknown = JSON.parse(new TextDecoder().decode(raw));
