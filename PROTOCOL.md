@@ -68,7 +68,9 @@ differences from the Node relay are collected in section 11.
 A token bucket per key, refilled continuously. State lives in the registry
 Durable Object's memory, so it is shared across all Worker instances; it is
 not stored, and an eviction of the registry starts every bucket full again. Every key is
-prefixed with the client address (`CF-Connecting-IP`), never the token.
+prefixed with the client address (`CF-Connecting-IP`), never the token. An IPv6 address counts by
+its /64 prefix (`a:b:c:d::/64`), since one host usually holds a whole /64; IPv4, IPv4-mapped forms
+and anything that does not parse as IPv6 are used as they come.
 
 1. **Dedicated buckets**, checked before authentication. Exhaustion is **429**.
 

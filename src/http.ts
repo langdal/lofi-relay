@@ -37,8 +37,31 @@ export async function readBody(req: Request, cap = MAX_BODY_BYTES): Promise<Uint
   return out;
 }
 
+/**
+ * The rate-limit key for the client's address. IPv4 as it comes; IPv6 by its /64, because one host
+ * is usually handed a whole /64 and could otherwise take a fresh bucket per address. Anything that
+ * does not parse (IPv4-mapped forms included) is used unchanged.
+ */
 export function clientIp(req: Request): string {
-  return req.headers.get("CF-Connecting-IP") ?? "unknown";
+  const addr = req.headers.get("CF-Connecting-IP") ?? "unknown";
+  return ipv6Prefix64(addr) ?? addr;
+}
+
+/** `a:b:c:d::/64` for a plain IPv6 address (hextets lowercased, leading zeros dropped), else null. */
+function ipv6Prefix64(addr: string): string | null {
+  if (!addr.includes(":") || addr.includes(".")) return null;
+  const halves = addr.toLowerCase().split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  let groups = head;
+  if (halves.length === 2) {
+    const tail = halves[1] ? halves[1].split(":") : [];
+    const fill = 8 - head.length - tail.length;
+    if (fill < 1) return null;
+    groups = [...head, ...Array<string>(fill).fill("0"), ...tail];
+  }
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
 }
 
 /** `Authorization: Bearer <token>`: exact scheme, split on the first space only, token untrimmed (PROTOCOL §0.1). */
