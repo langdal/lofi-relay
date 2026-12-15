@@ -1,6 +1,6 @@
 import { prepay } from "../calls";
 import type { Env } from "../env";
-import { bearerToken, clientIp, empty, json, readBody } from "../http";
+import { bearerToken, clientIp, empty, json, readBody, tooMany } from "../http";
 
 const RECORD_ID = /^[A-Za-z0-9_-]{43}$/;
 const PREFIX = "/crypt/records";
@@ -19,7 +19,19 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   const isPut = m === "PUT";
   // Calls on success: this one, the Household's read or write, and for a PUT the rows count.
   // Every household row on this relay is encrypted; no row means no encrypted space (409).
-  const a = await reg.access({ token, ip: clientIp(req), bucket: "/crypt", household: true, touch: isPut, calls: prepay(env, isPut ? 3 : 2) });
+  // A dedicated /crypt bucket (429, like /blobs), not the 60/min authenticate bucket (401): one launch
+  // of a few dozen wines is ~35 requests, a household's phones share an address, and a 401 here made
+  // the app take the relay for empty and stop pushing until its next start.
+  const a = await reg.access({
+    token,
+    ip: clientIp(req),
+    limit: { key: "/crypt", max: 600 },
+    bucket: null,
+    household: true,
+    touch: isPut,
+    calls: prepay(env, isPut ? 3 : 2),
+  });
+  if (a.kind === "limited") return tooMany(a.retryAfterMs);
   if (a.kind === "no-household") return empty(409);
   if (a.kind !== "ok") return empty(401);
   const { space } = a;

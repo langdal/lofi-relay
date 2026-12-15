@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { attach, ip } from "./helpers";
 
@@ -123,4 +123,38 @@ describe("records", () => {
     expect((await get(`/${r}`, b.token)).status).toBe(404);
     expect(await (await get("", b.token)).json()).toEqual({ records: [] });
   });
+
+  it("a household's launch burst from one IP is not refused: 150 record reads all answer, none 401", async () => {
+    // One launch of a 31-wine cellar is ~35 /crypt requests, and a family's phones share an address.
+    // The old 60/min authenticate bucket answered the 61st with 401.
+    const { token } = await attach();
+    const addr = ip();
+    const statuses = new Set<number>();
+    for (let i = 0; i < 150; i++) {
+      const res = await SELF.fetch(url(`/${id()}`), { headers: { Authorization: `Bearer ${token}`, "CF-Connecting-IP": addr } });
+      statuses.add(res.status);
+    }
+    expect([...statuses]).toEqual([404]);
+  }, 30_000);
+
+  it("the 601st /crypt request from one IP in a minute is 429 with Retry-After, never 401", async () => {
+    const { token } = await attach();
+    const addr = ip();
+    const reg: any = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+    // Frozen registry clock: the bucket cannot refill however slow the runner is.
+    const frozen = Date.now();
+    await (runInDurableObject as any)(reg, ((i: any) => void (i.now = () => frozen)) as any);
+    try {
+      for (let i = 0; i < 600; i++) expect((await reg.limit(`${addr}:/crypt`, 600, 60_000, 1)).ok).toBe(true);
+      const headers = { Authorization: `Bearer ${token}`, "CF-Connecting-IP": addr };
+      const res = await SELF.fetch(url(""), { headers });
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).not.toBeNull();
+      expect((await SELF.fetch(url(`/${id()}`), { method: "PUT", body: bytes(1), headers })).status).toBe(429);
+      // The bucket comes before the token: a wrong one is 429 too, not 401.
+      expect((await SELF.fetch(url(""), { headers: { ...headers, Authorization: "Bearer nope" } })).status).toBe(429);
+    } finally {
+      await (runInDurableObject as any)(reg, (i: any) => void (i.now = () => Date.now()));
+    }
+  }, 30_000);
 });

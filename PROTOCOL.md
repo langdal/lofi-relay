@@ -80,14 +80,20 @@ prefixed with the client address (`CF-Connecting-IP`), never the token.
 | `/recovery/claim` | 5 | `POST /recovery/claim` |
 | `/me` | 60 | `GET /me` |
 | `/blobs` | 600 | every `/blobs/*` method |
+| `/crypt` | 600 | every `/crypt/records` method (a request with no `Authorization` header is 401 before the bucket) |
 | `admin-setup` | 30 | an admin request that sends `X-Setup-Code`, and `register/verify`'s body `setupCode` |
 | `admin-login` | 20 | `POST /admin/api/login/options` and `POST /admin/api/login/verify` (one shared budget) |
 
 2. **The authenticate bucket**: 60 per 60 s per `<ip>:<tag>`, checked before
    the token. **Exhaustion is a 401, not a 429**, because that is what the
-   Node relay did. Tags: `/crypt`, `/shares` (POST create and PUT), `/invite`,
+   Node relay did. Tags: `/shares` (POST create and PUT), `/invite`,
    `/teardown` (POST, DELETE and `/teardown/accept` share it), `/revoke`,
    `/leave`, `/devices`, `/recovery` (`PUT /recovery/verifier`).
+
+`/crypt` was in this bucket until 2026-12-15 and moved out: opening a household of a few dozen
+wines makes ~35 record requests, a household's devices share an address, and a 401 there made the
+app treat the relay as empty and stop pushing until its next start. The Node relay still limits
+`/crypt` at 60 per minute with a 401.
 
 **`/me` must answer 429, never 401, when limited.** A client reads a `/me` 401
 as "this device was retracted" and unpairs. `/me`, `/blobs`, `/capabilities`
@@ -165,7 +171,8 @@ Matches `GET /crypt/records`, `GET /crypt/records/<anything>` and
 `PUT /crypt/records/<anything>`; other methods fall through to 404.
 
 Order of checks:
-1. Auth (authenticate bucket `/crypt`). Failure, including exhaustion, is **401**.
+1. The `/crypt` bucket (600 per 60 s per address): exhaustion is **429** with `Retry-After`.
+   Then auth: a missing or unknown token is **401**.
 2. The household must exist, else **409**. This is after auth on purpose.
 3. For per-id routes, the id must match `^[A-Za-z0-9_-]{43}$`, else **400**.
 
