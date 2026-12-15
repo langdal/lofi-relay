@@ -115,14 +115,42 @@ describe("bell", () => {
 });
 
 describe("bell client messages", () => {
-  it("a text message from the client does not break a later ring", async () => {
-    const { space, token } = await attach();
-    const { ws, msgs } = await open(`prepper.token.${token}`);
+  // Was "a text message from the client does not break a later ring": messages were accepted and
+  // ignored. The apps never send one, so any message now closes that socket with 1008.
+  it("a sent message closes that socket with 1008; the others keep ringing", async () => {
+    const { token } = await attach();
+    const { ws } = await open(`prepper.token.${token}`);
+    const other = await open(`prepper.token.${token}`);
+    const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));
     ws.send("hello");
-    await settle();
+    expect(await closed).toBe(1008);
     expect((await put(token, rid())).status).toBe(200);
     await settle();
-    expect(msgs).toHaveLength(1);
-    void space;
+    expect(other.msgs).toHaveLength(1);
   });
+
+  it("ping is still answered with pong and leaves the socket open", async () => {
+    const { token } = await attach();
+    const { ws, msgs } = await open(`prepper.token.${token}`);
+    ws.send("ping");
+    await settle();
+    expect(msgs).toEqual(["pong"]);
+    const id = rid();
+    await put(token, id);
+    await settle();
+    expect(msgs.slice(1).map((m) => JSON.parse(m))).toEqual([{ id, version: 1 }]);
+  });
+});
+
+describe("bell socket cap", () => {
+  it("a household holds at most 50 sockets: the 51st upgrade is 429", async () => {
+    const { token } = await attach();
+    const opened: WebSocket[] = [];
+    for (let i = 0; i < 50; i++) opened.push((await open(`prepper.token.${token}`)).ws);
+    const res = await upgrade(`prepper.token.${token}`);
+    expect(res.status).toBe(429);
+    // Another household is unaffected.
+    const other = await attach();
+    await open(`prepper.token.${other.token}`);
+  }, 30_000);
 });

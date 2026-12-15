@@ -6,6 +6,9 @@ export type ExportItem =
   | { cursor: string; kind: "record"; name: string; version: number; bytes: Uint8Array }
   | { cursor: string; kind: "blob"; name: string; bytes: Uint8Array };
 
+/** A household's devices each hold one or two sockets; more than this is not a household. */
+const MAX_SOCKETS = 50;
+
 export class Household extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -22,8 +25,9 @@ export class Household extends DurableObject<Env> {
     `);
   }
 
-  /** The bell (PROTOCOL §3). Sockets live in the hibernation API, never in memory. */
+  /** The bell (PROTOCOL §3). Sockets live in the hibernation API, never in memory. At most MAX_SOCKETS per household (429). */
   override fetch(_req: Request): Response {
+    if (this.ctx.getWebSockets().length >= MAX_SOCKETS) return new Response(null, { status: 429 });
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -163,8 +167,14 @@ export class Household extends DurableObject<Env> {
     });
   }
 
-  /** A client message is never expected; accepting it keeps a hibernated socket from throwing. */
-  webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {}
+  /** The apps never send anything ("ping" is answered by the auto-response and never gets here): any message closes that socket. */
+  webSocketMessage(ws: WebSocket, _message: string | ArrayBuffer): void {
+    try {
+      ws.close(1008, "no client messages");
+    } catch {
+      // already closing
+    }
+  }
 
   webSocketClose(ws: WebSocket, code: number, reason: string): void {
     try {

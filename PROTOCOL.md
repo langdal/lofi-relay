@@ -225,10 +225,14 @@ The quota counts blob bytes plus share bytes only.
   relay serves several apps; the prefix names the household's `app` the first
   time it is seen.
 - Not a WebSocket upgrade, or a method other than GET: **426**. No matching
-  entry or an invalid token: **401**. Household missing: **409**.
+  entry or an invalid token: **401**. Household missing: **409**. The
+  household already has 50 open sockets: **429** (no `Retry-After`; a socket
+  must close first).
 - Server to client: text frames `{"id": "<record id>", "version": <int>}`,
   sent to **every** open socket of the household (including the writer's own),
-  after each accepted record PUT. The client never sends anything.
+  after each accepted record PUT. The client never sends anything: the text
+  `ping` is answered with `pong` (the runtime's auto-response, the socket
+  stays open), and any other message closes that socket with **1008**.
 - Sockets are accepted with the hibernation API, so a household object evicted
   between writes still rings every socket that was open before the eviction.
 - Teardown closes every socket of the household. No keepalive is required; a
