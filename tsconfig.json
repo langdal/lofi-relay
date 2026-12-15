@@ -11,5 +11,5 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["src", "test", "vitest.config.ts"]
+  "include": ["src", "test", "fixture", "vitest.config.ts", "vitest.fixture.config.ts"]
 }
