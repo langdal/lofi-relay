@@ -17,3 +17,10 @@ export async function executeTeardown(env: Env, space: string): Promise<void> {
   // Tokens worked until the line above: a write that slipped in after the first wipe must not survive.
   await hh.wipe();
 }
+
+/** Runs the teardown when every device has accepted (or none is left to). True if it ran. */
+export async function teardownIfRipe(env: Env, space: string): Promise<boolean> {
+  if (!(await registryOf(env).isRipe(space))) return false;
+  await executeTeardown(env, space);
+  return true;
+}

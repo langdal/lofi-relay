@@ -1,3 +1,4 @@
+import { rowsFor } from "../chunks";
 import { prepay } from "../calls";
 import { registryOf, type Env } from "../env";
 import { bearerToken, clientIp, empty, readBody, tooMany, wellFormedToken } from "../http";
@@ -49,6 +50,6 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   const max = blobQuotaBytes(env);
   const r = await hh.putBlob(id, body, { otherBytes: auth.shareBytes ?? 0, max });
   if (typeof r === "object") return quotaRefusal(r.overQuota, max);
-  await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
+  await reg.count("rows", rowsFor(body.byteLength));
   return empty(204);
 }

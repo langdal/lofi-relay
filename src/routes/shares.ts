@@ -1,3 +1,4 @@
+import { rowsFor } from "../chunks";
 import { registryOf, type Env } from "../env";
 import { empty, json, readBody } from "../http";
 import { blobQuotaBytes, quotaRefusal, shareTtlMs } from "../quota";
@@ -85,7 +86,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
       await reg.releaseShareBytes(id, body.byteLength);
       return empty(404);
     }
-    await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
+    await reg.count("rows", rowsFor(body.byteLength));
     return empty(204);
   }
 

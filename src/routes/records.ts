@@ -1,3 +1,4 @@
+import { rowsFor } from "../chunks";
 import { prepay } from "../calls";
 import { registryOf, type Env } from "../env";
 import { bearerToken, clientIp, empty, json, readBody, tooMany, wellFormedToken } from "../http";
@@ -70,6 +71,6 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   const r = await hh.putRecord(id, body, ifMatch, { otherBytes: a.shareBytes ?? 0, max }); // rings the bell on success
   if ("overQuota" in r) return quotaRefusal(r.overQuota, max);
   if (!r.ok) return json({ version: r.version }, 412);
-  await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
+  await reg.count("rows", rowsFor(body.byteLength));
   return json({ version: r.version });
 }

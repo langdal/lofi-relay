@@ -1,6 +1,6 @@
 import { registryOf, type Env } from "../env";
 import { empty, json } from "../http";
-import { executeTeardown } from "../teardown";
+import { executeTeardown, teardownIfRipe } from "../teardown";
 import { USAGE_LIMITS } from "../usage";
 import { adminAuth } from "./auth";
 import { exportHousehold } from "./export";
@@ -69,7 +69,7 @@ export async function handleAdminApi(req: Request, env: Env): Promise<Response |
     if (m === "DELETE" && parts.length === 4 && parts[2] === "devices") {
       const device = segment(parts[3]!);
       if (device === null || !(await reg.revoke(id, device))) return empty(404);
-      if (await reg.isRipe(id)) await executeTeardown(env, id);
+      await teardownIfRipe(env, id);
       return empty(204);
     }
     if (m === "GET" && parts.length === 3 && parts[2] === "export") {
@@ -78,7 +78,6 @@ export async function handleAdminApi(req: Request, env: Env): Promise<Response |
         headers: {
           "Content-Type": "application/x-tar",
           "Content-Disposition": `attachment; filename="${file}"`,
-          "Cache-Control": "no-store",
         },
       });
     }

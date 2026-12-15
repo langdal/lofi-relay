@@ -160,7 +160,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
     await reg.setPasskeyCounter(stored.id, result.authenticationInfo.newCounter);
     const token = randomToken();
     await reg.createSession(await sha256Hex(token), SESSION_TTL_S * 1000);
-    return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(token, SESSION_TTL_S), "Cache-Control": "no-store" });
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(token, SESSION_TTL_S) });
   }
 
   if (route === "logout") {

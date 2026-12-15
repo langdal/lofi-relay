@@ -1,6 +1,9 @@
 /** Values over 1 MiB do not fit one DO SQLite row, so they are stored as 1 MiB chunks. */
 export const CHUNK = 1_048_576;
 
+/** Rows a write of `bytes` costs the usage estimate: its chunks, plus the index row and the Registry's. */
+export const rowsFor = (bytes: number): number => Math.ceil(bytes / CHUNK) + 2;
+
 // `table` is always a literal from our own code, never request data.
 export function writeChunks(sql: SqlStorage, table: string, key: string, bytes: Uint8Array): void {
   sql.exec(`DELETE FROM ${table} WHERE key = ?`, key);

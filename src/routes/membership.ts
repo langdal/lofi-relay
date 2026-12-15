@@ -3,7 +3,7 @@ import { prepay } from "../calls";
 import { registryOf, type Env } from "../env";
 import { bearerToken, clientIp, empty, json, tooMany, wellFormedToken } from "../http";
 import type { JoinResult, Registry } from "../registry";
-import { executeTeardown } from "../teardown";
+import { teardownIfRipe } from "../teardown";
 import { authed, limited, parse } from "./guard";
 
 type Stub = DurableObjectStub<Registry>;
@@ -69,7 +69,7 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     const r = await reg.revoke(a.ok.space, str(p.body.id), a.ok.deviceId);
     if (r === "teardown") return empty(409);
     if (!r) return empty(404);
-    if (await reg.isRipe(a.ok.space)) await executeTeardown(env, a.ok.space);
+    await teardownIfRipe(env, a.ok.space);
     return json({});
   }
 
@@ -79,7 +79,7 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     const p = await parse(req);
     if ("response" in p) return p.response;
     await reg.revoke(a.ok.space, a.ok.deviceId);
-    if (await reg.isRipe(a.ok.space)) await executeTeardown(env, a.ok.space);
+    await teardownIfRipe(env, a.ok.space);
     return empty(204);
   }
 
@@ -94,9 +94,7 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     } else {
       return (await reg.withdrawTeardown(space)) ? json({}) : empty(404);
     }
-    const complete = await reg.isRipe(space);
-    if (complete) await executeTeardown(env, space);
-    return json({ complete });
+    return json({ complete: await teardownIfRipe(env, space) });
   }
 
   if (m === "GET" && pathname === "/devices") {
