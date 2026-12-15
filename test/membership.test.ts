@@ -206,9 +206,12 @@ describe("rate limits", () => {
       const res = await get("/me", token, h);
       expect(res.status).toBe(429);
       expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
-      // The bucket comes before the token: a wrong token or none is 429 as well.
-      expect((await get("/me", "not-a-token", h)).status).toBe(429);
-      expect((await SELF.fetch("https://relay.test/me", { headers: h })).status).toBe(429);
+      // The bucket comes before the token: a wrong (well-formed) token is 429 as well.
+      expect((await get("/me", "w".repeat(43), h)).status).toBe(429);
+      // No token, or one of a shape this relay never issues, is 401 before the bucket (no Durable
+      // Object call). It was 429; a 401 here cannot unpair a real device, whose token is well formed.
+      expect((await get("/me", "not-a-token", h)).status).toBe(401);
+      expect((await SELF.fetch("https://relay.test/me", { headers: h })).status).toBe(401);
     } finally {
       await (runInDurableObject as any)(registry(), (i: any) => void (i.now = () => Date.now()));
     }

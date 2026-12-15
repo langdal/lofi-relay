@@ -64,6 +64,14 @@ function ipv6Prefix64(addr: string): string | null {
   return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
 }
 
+/** Every token this relay issues: 32 random bytes as 43 unpadded base64url characters (crypto.ts randomToken). */
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
+/** True for a token this relay could have issued. Anything else is refused (401) before any Durable Object call. */
+export function wellFormedToken(token: string | null): token is string {
+  return token !== null && TOKEN_SHAPE.test(token);
+}
+
 /** `Authorization: Bearer <token>`: exact scheme, split on the first space only, token untrimmed (PROTOCOL §0.1). */
 export function bearerToken(req: Request): string | null {
   const h = req.headers.get("Authorization");

@@ -107,9 +107,14 @@ describe("blobs", () => {
       const res = await call("HEAD", hex(), token, undefined, addr);
       expect(res.status).toBe(429);
       expect(res.headers.get("retry-after")).not.toBeNull();
-      // The bucket comes before the token: no token, or a wrong one, is 429 too, not 401.
-      expect((await call("HEAD", hex(), null, undefined, addr)).status).toBe(429);
-      expect((await call("PUT", hex(), "not-a-token", new Uint8Array([1]), addr)).status).toBe(429);
+      // The bucket comes before the token: a wrong (well-formed) one is 429 too, not 401.
+      const wrong = "w".repeat(43);
+      expect((await call("HEAD", hex(), wrong, undefined, addr)).status).toBe(429);
+      expect((await call("PUT", hex(), wrong, new Uint8Array([1]), addr)).status).toBe(429);
+      // No token, or one of a shape this relay never issues, is 401 before the bucket: it costs no
+      // Durable Object call (it was 429 when the shape was not checked first).
+      expect((await call("HEAD", hex(), null, undefined, addr)).status).toBe(401);
+      expect((await call("PUT", hex(), "not-a-token", new Uint8Array([1]), addr)).status).toBe(401);
     } finally {
       await (runInDurableObject as any)(reg, (i: any) => void (i.now = () => Date.now()));
     }

@@ -21,6 +21,10 @@ differences from the Node relay are collected in section 11.
   (case-sensitive). The header is split on the **first** space only; the rest
   is the token, untrimmed. No header, no space or another scheme means "no
   token".
+- A token that is not 43 characters of `[A-Za-z0-9_-]` (the only shape this
+  relay issues, section 0.2) is **401** before anything else, the rate-limit
+  buckets included, so it costs no Durable Object request. The same holds for
+  the token in the bell's subprotocol (section 3).
 - The token in this header is the **raw token**. The app's subprotocol prefix
   (`vinsamling.token.`, `prepper.token.`) is never sent in HTTP; it appears
   only in the WebSocket subprotocol (section 3).
@@ -88,7 +92,10 @@ and anything that does not parse as IPv6 are used as they come.
 | `/recovery/claim` | 5 | `POST /recovery/claim` |
 | `/me` | 60 | `GET /me` |
 | `/blobs` | 600 | every `/blobs/*` method |
-| `/crypt` | 600 | every `/crypt/records` method (a request with no `Authorization` header is 401 before the bucket) |
+
+A missing or malformed token (section 0.1) is 401 before any bucket, and on
+`/crypt/records/:id` and `/blobs/:id` a malformed id is 400 before any bucket.
+| `/crypt` | 600 | every `/crypt/records` method |
 | `admin-setup` | 30 | an admin request that sends `X-Setup-Code`, and `register/verify`'s body `setupCode` |
 | `admin-login` | 20 | `POST /admin/api/login/options` and `POST /admin/api/login/verify` (one shared budget) |
 
@@ -104,7 +111,8 @@ app treat the relay as empty and stop pushing until its next start. The Node rel
 change (home-collection, the same day).
 
 **`/me` must answer 429, never 401, when limited.** A client reads a `/me` 401
-as "this device was retracted" and unpairs. `/me`, `/blobs`, `/capabilities`
+as "this device was retracted" and unpairs. (A missing or malformed token is
+401 before the bucket: no device holds one, so no device is unpaired by it.) `/me`, `/blobs`, `/capabilities`
 and the bell upgrade are not in the 401 bucket.
 
 Public share reads and `POST /shares/:id/ack` are not rate limited.
@@ -181,10 +189,12 @@ Matches `GET /crypt/records`, `GET /crypt/records/<anything>` and
 `PUT /crypt/records/<anything>`; other methods fall through to 404.
 
 Order of checks:
-1. The `/crypt` bucket (600 per 60 s per address): exhaustion is **429** with `Retry-After`.
-   Then auth: a missing or unknown token is **401**.
-2. The household must exist, else **409**. This is after auth on purpose.
-3. For per-id routes, the id must match `^[A-Za-z0-9_-]{43}$`, else **400**.
+1. Shapes, before any Durable Object call: a missing or malformed token is
+   **401**; for per-id routes, the id must match `^[A-Za-z0-9_-]{43}$`, else
+   **400**.
+2. The `/crypt` bucket (600 per 60 s per address): exhaustion is **429** with `Retry-After`.
+   Then auth: an unknown token is **401**.
+3. The household must exist, else **409**. This is after auth on purpose.
 
 ### 2.1 `GET /crypt/records`
 
@@ -232,7 +242,8 @@ same size always fits, and a version mismatch is still **412** first.
   relay serves several apps; the prefix names the household's `app` the first
   time it is seen.
 - Not a WebSocket upgrade, or a method other than GET: **426**. No matching
-  entry or an invalid token: **401**. Household missing: **409**. The
+  entry, a malformed token (checked before any Durable Object call) or an
+  unknown token: **401**. Household missing: **409**. The
   household already has 50 open sockets: **429** (no `Retry-After`; a socket
   must close first).
 - Server to client: text frames `{"id": "<record id>", "version": <int>}`,
@@ -249,8 +260,9 @@ same size always fits, and a version mismatch is still **412** first.
 
 ## 4. Blobs: `/blobs/:id` [ENC]
 
-Order of checks: the `/blobs` bucket (600/min, **429**), then auth (**401**),
-then `id` must match `^[0-9a-f]{64}$` (**400**).
+Order of checks: a missing or malformed token (**401**) and an `id` not
+matching `^[0-9a-f]{64}$` (**400**), both before any Durable Object call; then
+the `/blobs` bucket (600/min, **429**), then auth (an unknown token, **401**).
 
 The id is the client's HMAC of the plaintext hash and the bytes are
 ciphertext, so the relay cannot and does not check the content hash.
@@ -282,7 +294,7 @@ capabilities. Valid id shape `^[A-Za-z0-9_-]{32,64}$`; blob name
 | `GET /shares/:id` | none | **200** payload; **404** if unknown, badly shaped, swept, or no payload yet. Never consumes. |
 | `GET /shares/:id/blobs/:hash` | none | **200** or **404** |
 | `POST /shares/:id/ack` | none | deletes the share; **always 204** |
-| `PUT /shares/:id` | yes | upload the payload (overwrites). **404** if unknown or owned by another household. Quota check as for blobs. **204**. |
+| `PUT /shares/:id` | yes | upload the payload (overwrites). **404** if badly shaped (checked before auth), unknown or owned by another household. Quota check as for blobs. **204**. |
 | `PUT /shares/:id/blobs/:hash` | yes | upload a photo; bad hash name **400** (after the quota check). **204**. |
 | anything else under `/shares` | | **404**: any other method, and any other path shape (a trailing segment, an empty hash, `/shares/:id/blobs` without one) |
 

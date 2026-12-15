@@ -51,10 +51,11 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   }
 
   if (m === "PUT" && id && section !== "ack") {
+    if (!SHARE_ID.test(id)) return empty(404);
     // Calls: this one, shareOwner, storedBytes, reserveShareBytes, the Share's write, the rows count.
     const a = await authed(req, env, reg, "/shares", 6);
     if ("response" in a) return a.response;
-    if (!SHARE_ID.test(id) || (await reg.shareOwner(id)) !== a.ok.space) return empty(404);
+    if ((await reg.shareOwner(id)) !== a.ok.space) return empty(404);
     const body = await readBody(req);
     if (body === "too-large") return empty(413);
     // Counted even when the write overwrites, as the Node relay does. A blob or record PUT running

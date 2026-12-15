@@ -1,6 +1,6 @@
 import { prepay } from "../calls";
 import type { Env } from "../env";
-import { bearerToken, clientIp, empty, readBody, tooMany } from "../http";
+import { bearerToken, clientIp, empty, readBody, tooMany, wellFormedToken } from "../http";
 import { quotaBytes, quotaRefusal } from "../quota";
 
 const BLOB_ID = /^[0-9a-f]{64}$/;
@@ -13,11 +13,17 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   const m = req.method;
   if (m !== "GET" && m !== "HEAD" && m !== "PUT") return empty(404);
 
+  // Shapes first: a token this relay never issued (401) or a malformed id (400) costs no Durable Object call.
+  const token = bearerToken(req);
+  if (!wellFormedToken(token)) return empty(401);
+  const id = pathname.slice(PREFIX.length);
+  if (!BLOB_ID.test(id)) return empty(400);
+
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
   // The /blobs bucket (429) comes before the token (401), as before the calls were merged.
   // Calls on success: this one, the Household's, and for a PUT the rows count.
   const auth = await reg.access({
-    token: bearerToken(req),
+    token,
     ip: clientIp(req),
     limit: { key: "/blobs", max: 600 },
     bucket: null,
@@ -27,8 +33,6 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   if (auth.kind === "limited") return tooMany(auth.retryAfterMs);
   if (auth.kind !== "ok") return empty(401);
 
-  const id = pathname.slice(PREFIX.length);
-  if (!BLOB_ID.test(id)) return empty(400);
   const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(auth.space));
 
   if (m === "HEAD") return empty((await hh.hasBlob(id)) ? 200 : 404);

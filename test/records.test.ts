@@ -152,8 +152,10 @@ describe("records", () => {
       expect(res.status).toBe(429);
       expect(res.headers.get("retry-after")).not.toBeNull();
       expect((await SELF.fetch(url(`/${id()}`), { method: "PUT", body: bytes(1), headers })).status).toBe(429);
-      // The bucket comes before the token: a wrong one is 429 too, not 401.
-      expect((await SELF.fetch(url(""), { headers: { ...headers, Authorization: "Bearer nope" } })).status).toBe(429);
+      // The bucket comes before the token: a wrong (well-formed) one is 429 too, not 401.
+      expect((await SELF.fetch(url(""), { headers: { ...headers, Authorization: `Bearer ${"w".repeat(43)}` } })).status).toBe(429);
+      // A token of a shape this relay never issues is 401 before the bucket (it was 429): no Durable Object call.
+      expect((await SELF.fetch(url(""), { headers: { ...headers, Authorization: "Bearer nope" } })).status).toBe(401);
     } finally {
       await (runInDurableObject as any)(reg, (i: any) => void (i.now = () => Date.now()));
     }

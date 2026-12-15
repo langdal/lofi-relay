@@ -183,7 +183,8 @@ describe("admin api", () => {
     // Read straight from the Registry, which counts nothing itself.
     const today = async () => (await reg().usageToday()).requests;
     const before = await today();
-    for (let i = 0; i < 5; i++) await me("x"); // one Registry call each
+    // A well-formed unknown token: one Registry call each (a malformed one is refused before any call).
+    for (let i = 0; i < 5; i++) await me(rid());
     await runInDurableObject(reg(), (_i, s) => expect(s.storage.sql.exec("SELECT 1 FROM usage").toArray()).toEqual([]));
     const mid = await today();
     expect(mid).toBe(before + 5);
@@ -229,8 +230,10 @@ describe("admin api", () => {
     expect(r2 - r1).toBe(1); // access alone
     const anon = await SELF.fetch("https://relay.test/me", { headers: { "CF-Connecting-IP": ip() } });
     expect(anon.status).toBe(401);
+    expect((await requests()) - r2).toBe(0); // no token: refused before any Durable Object call
+    expect((await me(rid())).status).toBe(401);
     const r3 = await requests();
-    expect(r3 - r2).toBe(1); // a refused /me still made its one call
+    expect(r3 - r2).toBe(1); // a refused well-formed token still made its one call
     // A route whose fan-out is not prepaid: limit, adminHouseholds, two per household, then the report.
     const list = (await (await get("/households")).json()) as { households: unknown[] };
     expect((await requests()) - r3).toBe(2 + 2 * list.households.length + 1);

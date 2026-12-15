@@ -1,6 +1,6 @@
 import { prepay } from "../calls";
 import type { Env } from "../env";
-import { clientIp, empty } from "../http";
+import { clientIp, empty, wellFormedToken } from "../http";
 
 const ENTRY = /^([a-z][a-z0-9-]*)\.token\.(.+)$/;
 
@@ -21,7 +21,7 @@ export async function handleBell(req: Request, env: Env): Promise<Response | nul
   if (req.method !== "GET" || req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return empty(426);
 
   const p = parseBellProtocol(req.headers.get("Sec-WebSocket-Protocol"));
-  if (!p) return empty(401);
+  if (!p || !wellFormedToken(p.token)) return empty(401);
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
   // Calls on success: this one and the Household's upgrade.
   const auth = await reg.access({ token: p.token, ip: clientIp(req), bucket: null, household: true, app: p.app, calls: prepay(env, 2) });

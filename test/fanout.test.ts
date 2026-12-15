@@ -91,3 +91,76 @@ describe("Durable Object fan-out per request", () => {
     for (const m of [get, update, blobPut, me]) expect(m.counted).toBe(m.calls.length);
   });
 });
+
+describe("malformed tokens never reach a Durable Object", () => {
+  // Every token this relay issues is 32 random bytes as 43 base64url characters (crypto.ts randomToken).
+  const malformed = ["nope", "x".repeat(42), "x".repeat(44), `${"x".repeat(42)}=`, `${"x".repeat(42)}.`];
+  const hex64 = "a".repeat(64);
+  const routes: [string, string, Record<string, string>?][] = [
+    ["GET", "/me"],
+    ["GET", "/devices"],
+    ["POST", "/invite"],
+    ["POST", "/revoke"],
+    ["POST", "/leave"],
+    ["POST", "/teardown"],
+    ["GET", "/capabilities"],
+    ["PUT", "/recovery/verifier"],
+    ["GET", "/crypt/records"],
+    ["GET", `/crypt/records/${"r".repeat(43)}`],
+    ["PUT", `/crypt/records/${"r".repeat(43)}`],
+    ["HEAD", `/blobs/${hex64}`],
+    ["PUT", `/blobs/${hex64}`],
+    ["POST", "/shares"],
+    ["PUT", `/shares/${"s".repeat(32)}`],
+  ];
+
+  it("a malformed bearer token is 401 with no Registry call", async () => {
+    for (const bad of malformed) {
+      for (const [method, path] of routes) {
+        const r = recording(env);
+        const res = await worker.fetch(
+          new Request(`https://relay.test${path}`, { method, headers: { Authorization: `Bearer ${bad}`, "CF-Connecting-IP": ip() } }),
+          r.env,
+          {} as ExecutionContext,
+        );
+        expect(res.status, `${method} ${path} with ${bad}`).toBe(401);
+        expect(r.calls, `${method} ${path}`).toEqual([]);
+      }
+    }
+  });
+
+  it("a malformed token in the bell subprotocol is 401 with no Registry call", async () => {
+    for (const bad of malformed) {
+      const r = recording(env);
+      const res = await worker.fetch(
+        new Request("https://relay.test/crypt/ws", { headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `prepper.token.${bad}`, "CF-Connecting-IP": ip() } }),
+        r.env,
+        {} as ExecutionContext,
+      );
+      expect(res.status).toBe(401);
+      expect(r.calls).toEqual([]);
+    }
+  });
+
+  it("a malformed record, blob or share id is refused with no Registry call", async () => {
+    const { token } = await attach();
+    for (const [method, path, status] of [
+      ["GET", "/crypt/records/abc", 400],
+      ["PUT", "/crypt/records/abc", 400],
+      ["GET", "/blobs/abc", 400],
+      ["PUT", `/blobs/${"A".repeat(64)}`, 400],
+      ["PUT", "/shares/short", 404],
+      ["GET", "/shares/short", 404],
+      ["POST", "/shares/short/ack", 204],
+    ] as const) {
+      const r = recording(env);
+      const res = await worker.fetch(
+        new Request(`https://relay.test${path}`, { method, headers: { Authorization: `Bearer ${token}`, "CF-Connecting-IP": ip() } }),
+        r.env,
+        {} as ExecutionContext,
+      );
+      expect(res.status, `${method} ${path}`).toBe(status);
+      expect(r.calls, `${method} ${path}`).toEqual([]);
+    }
+  });
+});

@@ -1,7 +1,7 @@
 import { setupCodeMatches } from "../admin/auth";
 import { prepay } from "../calls";
 import type { Env } from "../env";
-import { bearerToken, clientIp, empty, json, readBody, tooMany } from "../http";
+import { bearerToken, clientIp, empty, json, readBody, tooMany, wellFormedToken } from "../http";
 import { executeTeardown } from "../teardown";
 import type { AuthResult, Registry } from "../registry";
 
@@ -38,7 +38,7 @@ export async function authed(
   calls: number,
 ): Promise<{ ok: Extract<AuthResult, { kind: "ok" }> } | { response: Response }> {
   const token = bearerToken(req);
-  if (token === null) return { response: empty(401) };
+  if (!wellFormedToken(token)) return { response: empty(401) };
   const r = await reg.authenticate(token, clientIp(req), bucket, prepay(env, calls));
   if (r.kind === "ok") return { ok: r };
   return { response: r.kind === "limited" ? tooMany(r.retryAfterMs) : empty(401) };
@@ -147,7 +147,10 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
 
   if (m === "GET" && pathname === "/me") {
     // One call: the /me bucket first (429, never 401: a 401 unpairs the phone), then the token.
-    const a = await reg.access({ token: bearerToken(req), ip: clientIp(req), limit: { key: "/me", max: 60 }, bucket: null, me: true, calls: prepay(env, 1) });
+    // A token of a shape this relay never issues cannot be a device, so it is 401 before that call.
+    const token = bearerToken(req);
+    if (!wellFormedToken(token)) return empty(401);
+    const a = await reg.access({ token, ip: clientIp(req), limit: { key: "/me", max: 60 }, bucket: null, me: true, calls: prepay(env, 1) });
     if (a.kind === "limited") return tooMany(a.retryAfterMs);
     return a.kind === "ok" && a.me ? json(a.me) : empty(401);
   }

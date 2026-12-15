@@ -1,6 +1,6 @@
 import { prepay } from "../calls";
 import type { Env } from "../env";
-import { bearerToken, clientIp, empty, json, readBody, tooMany } from "../http";
+import { bearerToken, clientIp, empty, json, readBody, tooMany, wellFormedToken } from "../http";
 import { quotaBytes, quotaRefusal } from "../quota";
 
 const RECORD_ID = /^[A-Za-z0-9_-]{43}$/;
@@ -15,8 +15,11 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
   if (!((isList && m === "GET") || (isOne && (m === "GET" || m === "PUT")))) return null;
 
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  // Shapes first: a token this relay never issued (401) or a malformed id (400) costs no Durable Object call.
   const token = bearerToken(req);
-  if (token === null) return empty(401);
+  if (!wellFormedToken(token)) return empty(401);
+  const id = pathname.slice(PREFIX.length + 1);
+  if (isOne && !RECORD_ID.test(id)) return empty(400);
   const isPut = m === "PUT";
   // Calls on success: this one, the Household's read or write, and for a PUT the rows count.
   // Every household row on this relay is encrypted; no row means no encrypted space (409).
@@ -40,9 +43,6 @@ export async function handleRecords(req: Request, env: Env): Promise<Response | 
 
   const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
   if (isList) return json({ records: await hh.listRecords() });
-
-  const id = pathname.slice(PREFIX.length + 1);
-  if (!RECORD_ID.test(id)) return empty(400);
 
   if (m === "GET") {
     const rec = await hh.getRecord(id);
