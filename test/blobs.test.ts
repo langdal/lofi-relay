@@ -18,14 +18,14 @@ function call(method: string, id: string, token: string | null, body?: Uint8Arra
 const bytes = (n: number, fill = 7) => new Uint8Array(n).fill(fill);
 
 describe("blobs", () => {
-  it("PUT 204, HEAD 200, GET bytes with immutable cache and no content-type", async () => {
+  it("PUT 204, HEAD 200, GET bytes with a private immutable cache (a shared cache must not keep an authenticated response) and no content-type", async () => {
     const { token } = await attach();
     const id = hex();
     expect((await call("PUT", id, token, new Uint8Array([1, 2, 3]))).status).toBe(204);
     expect((await call("HEAD", id, token)).status).toBe(200);
     const res = await call("GET", id, token);
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
     expect(res.headers.get("content-type")).toBeNull();
     expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([1, 2, 3]);
   });

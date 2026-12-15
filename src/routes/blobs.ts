@@ -35,7 +35,7 @@ export async function handleBlobs(req: Request, env: Env): Promise<Response | nu
   if (m === "GET") {
     const bytes = await hh.getBlob(id);
     if (!bytes) return empty(404);
-    return new Response(bytes, { headers: { "Cache-Control": "public, max-age=31536000, immutable" } });
+    return new Response(bytes, { headers: { "Cache-Control": "private, max-age=31536000, immutable" } });
   }
 
   const body = await readBody(req);

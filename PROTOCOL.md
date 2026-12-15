@@ -240,7 +240,7 @@ ciphertext, so the relay cannot and does not check the content hash.
 
 | method | response |
 |---|---|
-| `GET` | **200**, raw bytes, `cache-control: public, max-age=31536000, immutable`, no content-type. **404** if missing. |
+| `GET` | **200**, raw bytes, `cache-control: private, max-age=31536000, immutable` (private: the response is authenticated and must not be kept by a shared cache), no content-type. **404** if missing. |
 | `HEAD` | **200** or **404**, no body. |
 | `PUT` | **204**, empty. Write-once: an existing id is never overwritten and still answers 204. |
 | anything else | **404** |
