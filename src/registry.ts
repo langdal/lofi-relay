@@ -121,7 +121,10 @@ export class Registry extends DurableObject<Env> {
     this.usage.count(kind, n);
     if (this.flushScheduled) return;
     this.flushScheduled = true;
-    void this.ctx.storage.setAlarm(Date.now() + FLUSH_INTERVAL_MS);
+    // Not awaited (count is synchronous); a failure must not leave every later count waiting for an alarm that never comes.
+    this.ctx.storage.setAlarm(Date.now() + FLUSH_INTERVAL_MS).catch(() => {
+      this.flushScheduled = false;
+    });
   }
 
   async alarm(): Promise<void> {

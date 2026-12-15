@@ -196,6 +196,26 @@ describe("admin api", () => {
     expect(await today()).toBe(mid + 1); // flushed, not counted twice
   });
 
+  it("a failed setAlarm does not leave the flush unscheduled forever: the next count schedules again", async () => {
+    await (runInDurableObject as any)(reg(), async (i: any, state: DurableObjectState) => {
+      await state.storage.deleteAlarm();
+      i.flushScheduled = false;
+      const real = state.storage.setAlarm.bind(state.storage);
+      let fail = true;
+      (state.storage as any).setAlarm = (t: number) => (fail ? Promise.reject(new Error("storage down")) : real(t));
+      try {
+        i.count("requests", 1);
+        await new Promise((r) => setTimeout(r, 10));
+        fail = false;
+        i.count("requests", 1);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      } finally {
+        (state.storage as any).setAlarm = real;
+      }
+    });
+  });
+
   it("counts every Durable Object call a request makes", async () => {
     const a = await attach();
     const requests = async () => (await reg().usageToday()).requests;
