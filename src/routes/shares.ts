@@ -63,20 +63,26 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     const max = quotaBytes(env);
     const householdBytes = await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.ok.space)).storedBytes();
     const r = await reg.reserveShareBytes(a.ok.space, id, body.byteLength, max, householdBytes);
-    if (!r.ok) return quotaRefusal(r.used, max);
+    if (!r.ok) return "gone" in r ? empty(404) : quotaRefusal(r.used, max);
+    let stored: boolean;
     try {
       if (section === "blobs") {
         if (!BLOB_NAME.test(blobName!)) {
           await reg.releaseShareBytes(id, body.byteLength);
           return empty(400);
         }
-        await shareOf(id).putBlob(blobName!, body);
+        stored = await shareOf(id).putBlob(blobName!, body);
       } else {
-        await shareOf(id).putPayload(body);
+        stored = await shareOf(id).putPayload(body);
       }
     } catch (e) {
       await reg.releaseShareBytes(id, body.byteLength);
       throw e;
+    }
+    // Acked or torn down after the reservation: the Share refused the write.
+    if (!stored) {
+      await reg.releaseShareBytes(id, body.byteLength);
+      return empty(404);
     }
     await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
     return empty(204);

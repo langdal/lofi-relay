@@ -6,7 +6,11 @@ import type { Env } from "./env";
 export class Share extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.storage.sql.exec(`
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS payload_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
       CREATE TABLE IF NOT EXISTS blob_chunks (key TEXT, seq INTEGER, data BLOB, PRIMARY KEY(key, seq));
@@ -19,16 +23,30 @@ export class Share extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + ttlMs);
   }
 
-  putPayload(bytes: Uint8Array): void {
+  /**
+   * False, writing nothing, once the share is gone (acked, expired or torn down: no `id` in meta).
+   * Checked here, in the object that wipes, so a PUT that passed the registry's checks before an
+   * ack cannot leave bytes in a share nothing counts or expires.
+   */
+  putPayload(bytes: Uint8Array): boolean {
+    if (!this.live()) return false;
     writeChunks(this.ctx.storage.sql, "payload_chunks", "payload", bytes);
+    return true;
+  }
+
+  private live(): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM meta WHERE k = 'id'").toArray().length > 0;
   }
 
   getPayload(): Uint8Array | null {
     return readChunks(this.ctx.storage.sql, "payload_chunks", "payload");
   }
 
-  putBlob(hash: string, bytes: Uint8Array): void {
+  /** As putPayload. */
+  putBlob(hash: string, bytes: Uint8Array): boolean {
+    if (!this.live()) return false;
     writeChunks(this.ctx.storage.sql, "blob_chunks", hash, bytes);
+    return true;
   }
 
   getBlob(hash: string): Uint8Array | null {
@@ -38,6 +56,8 @@ export class Share extends DurableObject<Env> {
   async wipe(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    // deleteAll drops the tables; keep the resident instance usable (a racing write is then refused, not a 500).
+    this.initSchema();
   }
 
   async alarm(): Promise<void> {

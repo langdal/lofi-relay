@@ -640,7 +640,9 @@ export class Registry extends DurableObject<Env> {
    * household's stored record and blob bytes, read by the caller just before. Release with
    * `releaseShareBytes` if the write then fails.
    */
-  reserveShareBytes(space: string, id: string, delta: number, max: number, householdBytes: number): { ok: true } | { ok: false; used: number } {
+  reserveShareBytes(space: string, id: string, delta: number, max: number, householdBytes: number): { ok: true } | { ok: false; used: number } | { ok: false; gone: true } {
+    // The share may have been acked or torn down since the caller's owner check (404).
+    if (this.shareOwner(id) !== space) return { ok: false, gone: true };
     const used = this.shareBytes(space) + householdBytes;
     if (used + delta > max) return { ok: false, used };
     this.count("rows", 1);

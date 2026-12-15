@@ -306,7 +306,10 @@ are checked and recorded in one registry step before the write (and given
 back if the write fails), so parallel share PUTs cannot together pass the
 quota. A blob or record PUT running at the same moment is checked in the
 household object instead, so the two together may exceed the quota by at most
-one request's bytes. Shares expire after
+one request's bytes. A share PUT that loses a race with an ack, the
+share's expiry or a teardown (the share is gone after its owner check) is
+**404** and stores nothing: the reservation refuses a share whose row is gone,
+and the share object refuses a write once it has been wiped. Shares expire after
 the share TTL (an alarm in the share object removes them). Teardown removes
 every share the household owns.
 

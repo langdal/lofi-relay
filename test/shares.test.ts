@@ -1,4 +1,4 @@
-import { SELF, env, runDurableObjectAlarm } from "cloudflare:test";
+import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { quotaBytes, shareTtlMs } from "../src/quota";
@@ -171,6 +171,80 @@ describe("shares", () => {
     const res = await SELF.fetch("https://relay.test/shares/nope", { headers: { Origin: "https://app.test" } });
     expect(res.headers.get("access-control-allow-origin")).toBe("https://app.test");
   });
+});
+
+/** `ns` with `method` on every stub replaced by `wrap(real, ...args)`. */
+function intercept<N extends object>(ns: N, method: string, wrap: (real: (...a: unknown[]) => Promise<unknown>, ...args: unknown[]) => Promise<unknown>): N {
+  return new Proxy(ns, {
+    get(t, p) {
+      const v = Reflect.get(t, p);
+      if (p !== "get") return typeof v === "function" ? v.bind(t) : v;
+      return (...a: unknown[]) => {
+        const stub = (t as unknown as { get: (...x: unknown[]) => Record<string, (...x: unknown[]) => Promise<unknown>> }).get(...a);
+        return new Proxy(stub, {
+          get(st, q) {
+            if (q === method) return (...args: unknown[]) => wrap((...x: unknown[]) => st[method]!(...x), ...args);
+            return Reflect.get(st, q);
+          },
+        });
+      };
+    },
+  });
+}
+
+/** Everything a Share object holds: its meta rows and every stored chunk. */
+const shareContents = (id: string) =>
+  runInDurableObject(env.SHARE.get(env.SHARE.idFromName(id)), (_i, state) => ({
+    meta: state.storage.sql.exec("SELECT k FROM meta").toArray().length,
+    payload: state.storage.sql.exec("SELECT 1 FROM payload_chunks").toArray().length,
+    blobs: state.storage.sql.exec("SELECT 1 FROM blob_chunks").toArray().length,
+  }));
+
+describe("a share write racing its ack", () => {
+  const reg = () => env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+  const ack = (id: string) => call("POST", `/shares/${id}/ack`, null);
+
+  it("reserveShareBytes on an acked share is not ok, and records nothing", async () => {
+    const { token, space } = await attach();
+    const id = await create(token);
+    expect((await ack(id)).status).toBe(204);
+    expect((await reg().reserveShareBytes(space, id, 10, 1000, 0)).ok).toBe(false);
+    expect(await reg().shareBytes(space)).toBe(0);
+  });
+
+  it("a wiped Share refuses a payload or blob write and stores nothing", async () => {
+    const { token } = await attach();
+    const id = await create(token);
+    expect((await ack(id)).status).toBe(204);
+    const share = env.SHARE.get(env.SHARE.idFromName(id));
+    expect(await share.putPayload(new Uint8Array([1]))).toBe(false);
+    expect(await share.putBlob(hex(), new Uint8Array([2]))).toBe(false);
+    expect(await shareContents(id)).toEqual({ meta: 0, payload: 0, blobs: 0 });
+  });
+
+  for (const [when, ns, method] of [
+    ["after the owner check", "HOUSEHOLD", "storedBytes"],
+    ["after the reservation", "REGISTRY", "reserveShareBytes"],
+  ] as const) {
+    it(`an ack landing ${when} makes the PUT 404 and leaves nothing behind`, async () => {
+      const { token, space } = await attach();
+      for (const suffix of ["", `/blobs/${hex()}`]) {
+        const id = await create(token);
+        const racing = {
+          ...env,
+          [ns]: intercept(env[ns], method, async (real, ...args) => {
+            const r = await real(...args);
+            await ack(id);
+            return r;
+          }),
+        } as typeof env;
+        const res = await call("PUT", `/shares/${id}${suffix}`, token, bytes(5), racing);
+        expect(res.status, suffix).toBe(404);
+        expect(await shareContents(id), suffix).toEqual({ meta: 0, payload: 0, blobs: 0 });
+        expect(await reg().shareBytes(space)).toBe(0);
+      }
+    });
+  }
 });
 
 describe("numeric vars", () => {
