@@ -349,13 +349,14 @@ export class Registry extends DurableObject<Env> {
 
   /** Null while a teardown is pending for the space (PROTOCOL §6.4: 409). */
   async mintInvite(space: string): Promise<string | null> {
+    const code = randomToken();
+    const codeHash = await sha256Hex(code);
     this.count("rows", 1);
     if (this.hasTeardown(space)) return null;
     this.prune();
-    const code = randomToken();
     this.ctx.storage.sql.exec(
       "INSERT INTO invites (code_hash, space, expires_at) VALUES (?, ?, ?)",
-      await sha256Hex(code),
+      codeHash,
       space,
       Date.now() + INVITE_TTL_MS,
     );
@@ -516,6 +517,9 @@ export class Registry extends DurableObject<Env> {
 
   /** 201 stored, 204 already that verifier, 200 replaced (`current` hashes to the stored one), 409 otherwise. */
   async setVerifier(space: string, verifier: string, current?: string): Promise<201 | 204 | 200 | 409> {
+    // Hashed before the row is read: no await between the check and the write.
+    const currentBytes = current === undefined ? null : base64urlToBytes(current);
+    const currentHash = currentBytes ? await sha256Base64url(currentBytes) : null;
     const sql = this.ctx.storage.sql;
     const row = sql.exec<{ recovery_verifier: string | null }>("SELECT recovery_verifier FROM households WHERE id = ?", space).toArray()[0];
     if (!row) return 409;
@@ -523,8 +527,7 @@ export class Registry extends DurableObject<Env> {
     if (stored === verifier) return 204;
     let status: 201 | 200 = 201;
     if (stored !== null) {
-      const bytes = current === undefined ? null : base64urlToBytes(current);
-      if (!bytes || (await sha256Base64url(bytes)) !== stored) return 409;
+      if (currentHash !== stored) return 409;
       status = 200;
     }
     this.count("rows");
@@ -544,12 +547,13 @@ export class Registry extends DurableObject<Env> {
 
   /** A device for the household whose verifier is `keyHashB64`; "teardown" leaves the credentials untouched. */
   async claim(keyHashB64: string): Promise<{ token: string; cellar: string } | "no-match" | "teardown"> {
+    const token = randomToken();
+    const tokenHash = await sha256Hex(token);
     const sql = this.ctx.storage.sql;
     const row = sql.exec<{ id: string }>("SELECT id FROM households WHERE recovery_verifier = ?", keyHashB64).toArray()[0];
     if (!row) return "no-match";
     if (this.hasTeardown(row.id)) return "teardown";
-    const token = randomToken();
-    this.addDevice(row.id, await sha256Hex(token), "recovered device");
+    this.addDevice(row.id, tokenHash, "recovered device");
     return { token, cellar: row.id };
   }
 
