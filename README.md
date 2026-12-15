@@ -43,18 +43,34 @@ accounts.
 9. **Press "Make a household code".** Copy the code it shows. It is good for 7
    days and works once. Make a new one for each household that will use this
    relay.
-10. **Connect the app.** In the app go to **Indstillinger, then Tilslut
+10. **Make sure the household is encrypted.** This relay only accepts
+    encrypted households; it refuses a household that is not encrypted, and
+    the app then cannot connect. Encryption is chosen when a household is
+    created and cannot be switched on later, so if yours is not encrypted,
+    make a new one: in Vinsamling go to **Indstillinger, then Skift kælder,
+    then Opret vinkælder** and tick **Kryptér kælderen**; in Prepper go to
+    **Indstillinger, then Skift husstand, then Opret husstand** and tick
+    **Kryptér husstanden**. Write down the recovery code the app then shows.
+    To check an existing one, open **Indstillinger, then Avanceret**: the
+    **Kryptering** card says "Krypteret" or "Ikke krypteret".
+11. **Connect the app.** In the app go to **Indstillinger, then Tilslut
     server**, paste the relay address and the household code, and confirm.
     Your data starts syncing. Add other family members' phones from the app's
     own invite feature.
 
 ## The recovery code
 
-The app gives you a **recovery code** when you turn on encryption. Keep it
-somewhere safe, on paper or in a password manager. **It alone gets you back in**
-if you lose all your devices: install the app, enter the relay address and the
-recovery code, and your data comes back. Nobody, including the relay, can
-recover your data without it, and nobody can help you if it is lost.
+The app gives you a **recovery code** when you create an encrypted household.
+Keep it somewhere safe, on paper or in a password manager. Nobody, including
+the relay, can read your data without it, and nobody can help you if it is
+lost.
+
+The relay already supports getting back in with the recovery code alone, after
+every device is lost. **The apps do not use that yet**; support is coming in a
+later version. Until then, keep at least one device connected: a new or
+replacement phone joins with an invitation made by a phone that is still in the
+household (the app's own invite feature). If the last device is lost, the
+relay alone cannot let you back in yet.
 
 ## The free plan and its limits
 
@@ -66,7 +82,9 @@ If a daily limit runs out, the relay simply stops answering until the counters
 reset at midnight UTC (that is 01:00 or 02:00 in Denmark). Nothing is lost and
 nothing is billed. The apps keep working on your phone and sync again when the
 relay is back. The admin page shows how close you are to the limits as an
-estimate; for the exact numbers open your Cloudflare dashboard.
+estimate; for the exact numbers open your Cloudflare dashboard. Its request
+count is the relay's internal (Durable Object) requests, the ones the daily
+limit counts: saving one change costs about three, reading one about two.
 
 ## If you are locked out of the admin page
 
@@ -89,27 +107,46 @@ itself in a minute or two. GitHub may ask you to enable Actions on your copy
 the first time; press the green button to allow it.
 
 The update replaces the relay's code with the latest version. Any edits you made
-to your copy's files are overwritten. Your data is not touched. In the rare case
-that the update workflow itself changes, the release notes will say so and you
-copy that file by hand.
+to your copy's files are overwritten, except your relay's name and any custom
+domain in `wrangler.jsonc`, which are kept. Your data is not touched. If a future
+update ever changes the update workflow itself, this README will say so at the
+top, with the file to copy by hand.
 
 ## If Cloudflare is gone: export and restore (technical)
 
 This is the worst case, for when the Cloudflare account itself is lost. In
-every other case the way back is the recovery code against the live relay.
+every other case the way back is a surviving device on the live relay.
 
 On the admin page every household has an **Export** link. It downloads one
 `.tar` file with the household's data, still encrypted, and no passwords or
 device keys. To load it into a relay you run yourself you need a computer with
 Node 22 and a checkout of the home-collection repository (the project that
-Vinsamling and Prepper live in), whose Node relay is gaining an importer:
+Vinsamling and Prepper live in), whose Node relay can import it:
 
 1. Download the export from the admin page.
-2. In the checkout, run `npm start -w prepper-relay -- import <archive.tar>`
-   (for the wine app, `wines-relay` instead of `prepper-relay`).
-3. Start that relay.
-4. Run `recover --space <id>` to get a recovery link.
-5. Open the link and type the recovery code.
+2. In the checkout, with that relay stopped, import the archive.
+   `RELAY_STORAGE_DIR` is where the relay keeps its data and `SETUP_SECRET` a
+   secret of your choosing:
+
+   ```
+   RELAY_STORAGE_DIR=<dir> SETUP_SECRET=<secret> \
+     npm start -w prepper-relay -- import <archive.tar> [--app prepper]
+   ```
+
+   For the wine app use `wines-relay` instead of `prepper-relay`, here and
+   below. The command prints the household's id.
+3. Make a recovery link, with `RELAY_PUBLIC_URL` set to the address the relay
+   will be reached at:
+
+   ```
+   RELAY_STORAGE_DIR=<dir> SETUP_SECRET=<secret> RELAY_PUBLIC_URL=https://your.host \
+     npm start -w prepper-relay -- recover --space <id printed by import>
+   ```
+
+4. Start the relay with the same `RELAY_STORAGE_DIR` and `SETUP_SECRET`
+   (`npm start -w prepper-relay`; the repository's `apps/prepper/AGENTS.md`
+   lists the other settings).
+5. Open the recovery link on a phone and type the recovery code.
 
 ## For developers
 

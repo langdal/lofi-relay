@@ -66,7 +66,8 @@ differences from the Node relay are collected in section 11.
 ### 0.5 Rate limiting
 
 A token bucket per key, refilled continuously. State lives in the registry
-Durable Object, so it is shared across all Worker instances. Every key is
+Durable Object's memory, so it is shared across all Worker instances; it is
+not stored, and an eviction of the registry starts every bucket full again. Every key is
 prefixed with the client address (`CF-Connecting-IP`), never the token.
 
 1. **Dedicated buckets**, checked before authentication. Exhaustion is **429**.
@@ -80,7 +81,7 @@ prefixed with the client address (`CF-Connecting-IP`), never the token.
 | `/me` | 60 | `GET /me` |
 | `/blobs` | 600 | every `/blobs/*` method |
 | `admin-setup` | 30 | an admin request that sends `X-Setup-Code`, and `register/verify`'s body `setupCode` |
-| `admin-login` | 20 | `POST /admin/login/options` and `/login/verify` |
+| `admin-login` | 20 | `POST /admin/api/login/options` and `POST /admin/api/login/verify` (one shared budget) |
 
 2. **The authenticate bucket**: 60 per 60 s per `<ip>:<tag>`, checked before
    the token. **Exhaustion is a 401, not a 429**, because that is what the
@@ -379,18 +380,28 @@ page. Everything else is JSON.
   Path=/admin`, 12 h) obtained by passkey sign-in.
 - Every non-GET admin request, including passkey management, must also send
   `X-Admin: 1`, else **401**.
+- **`X-Setup-Code` keeps full admin access after a passkey exists.** This is
+  deliberate: the setup code can always register a new passkey, so refusing it
+  elsewhere would add no security, and scripts (the E2E helpers) use it. To
+  shut a leaked code out, change `SETUP_CODE`.
 
-### 9.2 Passkeys (`/admin/…`)
+### 9.2 Passkeys (`/admin/api/…`)
 
 | route | auth | behaviour |
 |---|---|---|
-| `POST /admin/passkeys/register/options` | setup code | WebAuthn registration options (resident key, user verification required). Stores a 5-minute challenge. |
-| `POST /admin/passkeys/register/verify` | setup code in body `setupCode` | verifies and stores the passkey; body `{response, name?, setupCode}`. **200** `{"id","name"}`. |
-| `POST /admin/login/options` | none (20/min) | authentication options plus `hasPasskeys`. |
-| `POST /admin/login/verify` | none (20/min) | verifies; **200** `{"ok":true}` with the session cookie. |
-| `POST /admin/logout` | cookie | **204**, clears the cookie. |
-| `GET /admin/passkeys` | session or setup code | `{"passkeys":[…]}` |
-| `DELETE /admin/passkeys/:id` | session or setup code | **204** / **404**. Sessions already issued expire on their own. |
+| `POST /admin/api/passkeys/register/options` | setup code (header `X-Setup-Code`) | WebAuthn registration options (resident key, user verification required). Issues a 5-minute challenge. |
+| `POST /admin/api/passkeys/register/verify` | setup code in body `setupCode` | verifies and stores the passkey; body `{response, name?, setupCode}`. **200** `{"id","name"}`. |
+| `POST /admin/api/login/options` | none (20/min) | authentication options plus `hasPasskeys`. Writes nothing to storage. |
+| `POST /admin/api/login/verify` | none (20/min) | verifies; **200** `{"ok":true}` with the session cookie. |
+| `POST /admin/api/logout` | cookie | **204**, clears the cookie. |
+| `GET /admin/api/passkeys` | session or setup code | `{"passkeys":[…]}` |
+| `DELETE /admin/api/passkeys/:id` | session or setup code | **204** / **404** (also for a malformed `%` escape). Sessions already issued expire on their own. |
+
+Challenges are single use, bound to their kind (a registration challenge
+cannot sign in) and expire after 5 minutes. They are held in the registry's
+memory, not stored, so the unauthenticated `login/options` writes no row; a
+registry eviction forgets them, and a sign-in that straddles one fails with
+**401** and must be retried.
 
 The relying party id is the request hostname and the expected origin is the
 request origin.
@@ -401,8 +412,8 @@ request origin.
 |---|---|
 | `GET /admin/api/households` | `{"households":[{id, app, createdAt, lastActivityAt, devices:[{id, shortId, label, createdAt}], recoveryVerifier: boolean, teardownPending: boolean, bytes:{records, blobs, shares}}]}`. Never contents. |
 | `POST /admin/api/household-codes` | **200** `{"code","expiresAt"}` (ms), valid 7 days. |
-| `GET /admin/api/usage` | `{"estimate":true, "day", "requests", "rowsWritten", "limits":{"requests":100000,"rowsWritten":100000,"storageBytes":5368709120}, "storageBytes"}`. The relay's own batched count for the current UTC day; an estimate, not Cloudflare's figure. |
-| `DELETE /admin/api/households/:id` | runs the teardown. **204**; **404** if unknown. |
+| `GET /admin/api/usage` | `{"estimate":true, "day", "requests", "rowsWritten", "limits":{"requests":100000,"rowsWritten":100000,"storageBytes":5368709120}, "storageBytes"}`. The relay's own batched count for the current UTC day; an estimate, not Cloudflare's figure. `requests` counts **Durable Object requests**, which is what the free plan's daily request limit meters: every call the Worker makes to a Durable Object, plus alarms. A record GET is 2, a record PUT 3, a blob PUT 3, `/me` 1, a bell connection 2. A refused request may count a call it did not make; the figure errs high, never low. (Plain Worker requests, such as CORS preflights and `/relay-info`, have their own limit and are not counted.) |
+| `DELETE /admin/api/households/:id` | runs the teardown. **204**; **404** if unknown, or if an id segment is a malformed `%` escape (every `:id` below too). |
 | `DELETE /admin/api/households/:id/devices/:deviceId` | **204** / **404**. Runs the teardown if that makes the ballot ripe. |
 | `DELETE /admin/api/households/:id/recovery-verifier` | forgets the household's recovery proof. **204**. |
 | `GET /admin/api/households/:id/export` | the household as a tar stream (section 9.4). |
@@ -452,7 +463,10 @@ households.
 
 ### 10.2 `POST /recovery/claim`
 
-- Bucket `/recovery/claim`: 5 per minute per address, **429**.
+- Bucket `/recovery/claim`: 5 per minute per address, **429**. Per address
+  only, deliberately: a claim names no household until its key matches a
+  verifier, and guessing a 256-bit key is hopeless, so a per-household limit
+  would have nothing to count against.
 - Body `{"key": "<43>"}`, the proof key itself. Not 43 chars or not 32 bytes:
   **400**.
 - **401** if no household's verifier equals `sha256(key)`. Nothing is minted.
@@ -483,8 +497,8 @@ next device to register one becomes the new recovery proof.
   `POST /recovery/claim`, `/admin*`.
 - `/capabilities` is the all-false body (plus `encryptedOnly`,
   `recoveryClaim`).
-- Rate-limit state is shared and durable across Worker instances; the Node
-  relay's buckets are per process.
+- Rate-limit state is shared across Worker instances, in the registry's
+  memory (an eviction resets it); the Node relay's buckets are per process.
 - Blob quota is the measured storage (blobs plus shares), so it falls when
   data is removed; the Node relay's in-memory figure only drifted up.
 - Share expiry is a per-share alarm, not an hourly sweep.
