@@ -85,6 +85,13 @@ replacement phone joins with an invitation made by a phone that is still in the
 household (the app's own invite feature). If the last device is lost, the
 relay alone cannot let you back in yet.
 
+**Removing a device does not shut out a person who knows the recovery code**
+(or still has the household's key on a device). The recovery code lets them
+claim a new device and replace the household's recovery proof, so they can
+come back after being removed. To really exclude someone, make a new
+household (with a new recovery code) and move to it, and press **Reset
+recovery** for the old household on the admin page.
+
 ## The free plan and its limits
 
 Cloudflare's free plan is generous for a family. Each day it allows roughly
@@ -99,6 +106,14 @@ relay is back. The admin page shows how close you are to the limits as an
 estimate; for the exact numbers open your Cloudflare dashboard. Its request
 count is the relay's internal (Durable Object) requests, the ones the daily
 limit counts: saving one change costs about three, reading one about two.
+
+Anyone who knows your relay's address can use up a day's budget: every
+request costs a Worker request, and most, even ones the relay refuses, also a
+Durable Object request. Nothing is exposed by that, but syncing stops until
+the counters reset. The remedy lies outside the relay: put it on your own
+domain and add Cloudflare's free rate-limiting rule (in the Cloudflare
+dashboard, under your domain's **Security, then WAF, then Rate limiting
+rules**).
 
 ## If the deploy did not ask for a setup code
 

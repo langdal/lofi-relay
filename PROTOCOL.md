@@ -361,6 +361,11 @@ every share the household owns.
   forced by revoking the devices that have not accepted (revoking yourself and
   `/leave` still work). **200** `{}`. If the ballot is now ripe the teardown
   runs before the response.
+- A design limit, not a bug: revoking a device does not shut out a person who
+  still holds the household's key (its recovery code, or a device that kept
+  it). They can claim a new device at `POST /recovery/claim` (section 10.2) and
+  replace the verifier with `current` (10.1). Real exclusion means a new
+  household, and for the old one the admin's **Reset recovery** (10.3).
 
 ### 6.7 `POST /leave`
 
