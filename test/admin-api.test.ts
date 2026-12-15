@@ -66,15 +66,15 @@ describe("admin auth", () => {
   it("a session cookie works, an unknown or expired one does not", async () => {
     const token = rid();
     const hash = await sha256Hex(token);
-    expect((await get("/households", { Cookie: `lofi_admin=${token}` })).status).toBe(401);
+    expect((await get("/households", { Cookie: `__Host-lofi_admin=${token}` })).status).toBe(401);
     await runInDurableObject(reg(), (_i, s) => {
       s.storage.sql.exec("INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)", hash, Date.now() + 60_000);
     });
-    expect((await get("/households", { Cookie: `a=b; lofi_admin=${token}` })).status).toBe(200);
+    expect((await get("/households", { Cookie: `a=b; __Host-lofi_admin=${token}` })).status).toBe(200);
     await runInDurableObject(reg(), (_i, s) => {
       s.storage.sql.exec("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", Date.now() - 1, hash);
     });
-    expect((await get("/households", { Cookie: `lofi_admin=${token}` })).status).toBe(401);
+    expect((await get("/households", { Cookie: `__Host-lofi_admin=${token}` })).status).toBe(401);
     expect(await reg().sessionValid(hash)).toBe(false);
   });
 

@@ -54,7 +54,7 @@ describe("passkey registration", () => {
   it("options need the setup code even with a live session", async () => {
     const token = "session-token-a";
     await reg().createSession(await sha256Hex(token), 60_000);
-    expect((await call("POST", "/admin/api/passkeys/register/options", undefined, { Cookie: `lofi_admin=${token}` })).status).toBe(401);
+    expect((await call("POST", "/admin/api/passkeys/register/options", undefined, { Cookie: `__Host-lofi_admin=${token}` })).status).toBe(401);
   });
 
   it("options are bound to the request host and origin, verify checks them", async () => {
@@ -115,8 +115,10 @@ describe("passkey login", () => {
     const res = await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-login") });
     expect(res.status).toBe(200);
     const set = res.headers.get("Set-Cookie")!;
-    expect(set).toMatch(/^lofi_admin=[A-Za-z0-9_-]{43};/);
-    for (const attr of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/admin", "Max-Age=43200"]) expect(set).toContain(attr);
+    // __Host-: the browser only accepts it Secure, with Path=/ and no Domain, so no subdomain can set or shadow it.
+    expect(set).toMatch(/^__Host-lofi_admin=[A-Za-z0-9_-]{43};/);
+    expect(set.split("; ").slice(1).sort()).toEqual(["HttpOnly", "Max-Age=43200", "Path=/", "SameSite=Strict", "Secure"]);
+    expect(set).not.toMatch(/Domain=/i);
     expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
 
     const cookie = set.split(";")[0]!;
@@ -331,5 +333,35 @@ describe("bounded passkey bodies", () => {
     } finally {
       await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => Date.now()));
     }
+  });
+});
+
+describe("admin responses are not cached", () => {
+  it("every /admin/api response carries Cache-Control: no-store, refusals included", async () => {
+    stubVerifiers();
+    await registerOne("cred-nostore");
+    const { challenge } = (await (await call("POST", "/admin/api/login/options")).json()) as { challenge: string };
+    const login = await call("POST", "/admin/api/login/verify", { response: credential(challenge, "cred-nostore") });
+    expect(login.status).toBe(200);
+    const logoutCookie = login.headers.get("Set-Cookie")!.split(";")[0]!;
+    const h = { "X-Setup-Code": SETUP };
+    const responses = [
+      login,
+      await call("POST", "/admin/api/login/options"),
+      await call("GET", "/admin/api/households", undefined, h),
+      await call("GET", "/admin/api/usage", undefined, h),
+      await call("GET", "/admin/api/passkeys", undefined, h),
+      await call("POST", "/admin/api/household-codes", undefined, h),
+      await call("POST", "/admin/api/passkeys/register/options", undefined, h),
+      await call("GET", "/admin/api/households"),
+      await call("GET", "/admin/api/nothing", undefined, h),
+      await call("POST", "/admin/api/logout", undefined, { Cookie: logoutCookie }),
+    ];
+    for (const res of responses) expect(res.headers.get("Cache-Control"), res.url).toBe("no-store");
+  });
+
+  it("logout clears the __Host- cookie", async () => {
+    const res = await call("POST", "/admin/api/logout");
+    expect(res.headers.get("Set-Cookie")).toMatch(/^__Host-lofi_admin=; .*Path=\/;.*Max-Age=0/);
   });
 });

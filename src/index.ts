@@ -58,6 +58,12 @@ export default {
       }
     }
     // A 101 carries the socket; rebuilding it for CORS would drop it (and browsers send no CORS preflight for WebSockets).
-    return res.status === 101 ? res : finish(res);
+    if (res.status === 101) return res;
+    // Admin API answers (household lists, codes, sessions) must never be kept by a cache.
+    if (pathname.startsWith("/admin/api/")) {
+      res = new Response(res.body, res);
+      res.headers.set("Cache-Control", "no-store");
+    }
+    return finish(res);
   },
 } satisfies ExportedHandler<Env>;

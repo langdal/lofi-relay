@@ -8,7 +8,7 @@ import { prepay } from "../calls";
 import { base64urlToBytes, randomToken, sha256Hex } from "../crypto";
 import type { Env } from "../env";
 import { clientIp, empty, json, readBody, tooMany } from "../http";
-import { adminAuth, cookie, setupCodeMatches } from "./auth";
+import { adminAuth, cookie, SESSION_COOKIE, setupCodeMatches } from "./auth";
 
 /** The cryptographic half of WebAuthn, behind a hook so tests can run without a real authenticator. */
 export const webauthn = {
@@ -68,7 +68,7 @@ async function setupCodeOk(req: Request, env: Env, code: unknown): Promise<Respo
 }
 
 function sessionCookie(token: string, maxAge: number): string {
-  return `lofi_admin=${token}; HttpOnly; Secure; SameSite=Strict; Path=/admin; Max-Age=${maxAge}`;
+  return `${SESSION_COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`;
 }
 
 /** Passkey registration, login, logout and the passkey list. Null for paths it does not own. */
@@ -176,7 +176,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "logout") {
-    const token = cookie(req, "lofi_admin");
+    const token = cookie(req, SESSION_COOKIE);
     if (token) await reg.deleteSession(await sha256Hex(token));
     return empty(204, { "Set-Cookie": sessionCookie("", 0) });
   }

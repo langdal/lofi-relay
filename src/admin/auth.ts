@@ -21,6 +21,12 @@ export async function setupCodeMatches(env: Env, input: string): Promise<boolean
   return timingSafeEqualHex(a, b);
 }
 
+/**
+ * The admin session cookie. `__Host-`: browsers accept it only Secure, with Path=/ and no Domain, so a
+ * sibling subdomain cannot set or shadow it.
+ */
+export const SESSION_COOKIE = "__Host-lofi_admin";
+
 /** One cookie's value from the request, or null. */
 export function cookie(req: Request, name: string): string | null {
   for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
@@ -30,7 +36,7 @@ export function cookie(req: Request, name: string): string | null {
   return null;
 }
 
-/** "ok", or the 401 to return. Setup-code header or a live `lofi_admin` session; mutations also need `X-Admin: 1`. */
+/** "ok", or the 401 to return. Setup-code header or a live session cookie; mutations also need `X-Admin: 1`. */
 export async function adminAuth(req: Request, env: Env): Promise<"ok" | Response> {
   const code = req.headers.get("X-Setup-Code");
   if (code !== null) {
@@ -41,7 +47,7 @@ export async function adminAuth(req: Request, env: Env): Promise<"ok" | Response
   }
   let ok = code !== null && (await setupCodeMatches(env, code));
   if (!ok) {
-    const session = cookie(req, "lofi_admin");
+    const session = cookie(req, SESSION_COOKIE);
     if (session) {
       const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
       ok = await reg.sessionValid(await sha256Hex(session));

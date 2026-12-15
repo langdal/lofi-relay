@@ -20,6 +20,9 @@ test("register a passkey, sign out and in again, make a household code and see t
   await expect(page.locator("#sign-in")).toBeVisible();
   await page.click("#sign-in");
   await expect(page.getByRole("heading", { name: "Passkeys" })).toBeVisible();
+  // The session is the __Host- cookie on Path=/, and the browser accepted it.
+  const session = (await page.context().cookies()).find((c) => c.name === "__Host-lofi_admin");
+  expect(session).toMatchObject({ path: "/", httpOnly: true, secure: true, sameSite: "Strict" });
 
   await page.click("#new-code");
   const code = (await page.locator("#household-code").textContent())!;

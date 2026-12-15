@@ -421,14 +421,17 @@ stops working even though the response is a 200 `complete: true`.
 ## 9. Admin: `/admin`
 
 Same-origin only (no CORS headers). `GET /admin` (or `/admin/`) returns the
-page. Everything else is JSON.
+page. Everything else is JSON, and every `/admin/api/*` response carries
+`Cache-Control: no-store`.
 
 ### 9.1 Credentials accepted
 
 - A **setup code** in header `X-Setup-Code` (throttled 30/min per address,
   429), or
-- a **session cookie** `lofi_admin` (`HttpOnly; Secure; SameSite=Strict;
-  Path=/admin`, 12 h) obtained by passkey sign-in.
+- a **session cookie** `__Host-lofi_admin` (`HttpOnly; Secure;
+  SameSite=Strict; Path=/`, no `Domain`, 12 h) obtained by passkey sign-in.
+  The `__Host-` prefix makes browsers refuse it unless it is set exactly so,
+  which keeps another subdomain from setting or shadowing it.
 - Every non-GET admin request, including passkey management, must also send
   `X-Admin: 1`, else **401**.
 - **`X-Setup-Code` keeps full admin access after a passkey exists.** This is
