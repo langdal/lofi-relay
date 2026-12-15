@@ -56,7 +56,7 @@ export function exportHousehold(
     await writer.write(tarEnd());
     await writer.close();
     // The exportNext calls plus this one.
-    await registryOf(raw).addRequests(calls + 1);
+    await registryOf(raw).count("requests", calls + 1);
   };
   // A failed export aborts the stream: the body is truncated WITHOUT the two end-of-archive zero blocks.
   // An importer must therefore require the end marker before trusting the archive.

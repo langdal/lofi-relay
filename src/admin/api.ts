@@ -5,7 +5,6 @@ import { USAGE_LIMITS } from "../usage";
 import { adminAuth } from "./auth";
 import { exportHousehold } from "./export";
 
-const HOUSEHOLD_CODE_TTL_MS = 7 * 24 * 3600_000;
 const PREFIX = "/admin/api/";
 
 /** A path segment decoded, or null for a malformed percent escape (the route is then 404, not a thrown 500). */
@@ -41,7 +40,7 @@ export async function handleAdminApi(req: Request, env: Env): Promise<Response |
   }
 
   if (m === "POST" && pathname === `${PREFIX}household-codes`) {
-    return json(await reg.mintHouseholdCode(HOUSEHOLD_CODE_TTL_MS));
+    return json(await reg.mintHouseholdCode());
   }
 
   if (m === "GET" && pathname === `${PREFIX}usage`) {

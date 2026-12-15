@@ -1,20 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { base64urlToBytes, randomShareId, randomShortId, randomToken, sha256Base64url, sha256Hex } from "./crypto";
 import type { Env } from "./env";
-import { TokenBuckets } from "./rateLimit";
+import { type BucketResult, TokenBuckets } from "./rateLimit";
 import { dayOf, FLUSH_INTERVAL_MS, UsageCounter, type UsageKind } from "./usage";
-
-export type AuthResult =
-  | { kind: "ok"; deviceId: string; space: string; shortId: string }
-  | { kind: "unauthorized" }
-  | { kind: "limited"; retryAfterMs: number };
 
 export type HouseholdRow = {
   id: string;
   app: string;
   createdAt: string;
   lastActivityAt: string | null;
-  hasRecoveryVerifier: boolean;
 };
 
 export type AdminHousehold = {
@@ -32,11 +26,11 @@ export type DeviceInfo = { id: string; shortId: string; label: string };
 
 /** One Registry call for a hot path: rate limit, token, household, bookkeeping and the route's reads. */
 export type AccessRequest = {
-  token: string | null;
+  token: string;
   ip: string;
   /** A dedicated bucket (60 s window) checked before the token: exhaustion is "limited" (429). */
   limit?: { key: string; max: number };
-  /** The authenticate bucket's tag (exhaustion is "unauthorized", 401), or null for none. */
+  /** A bucket tag (60 per 60 s, taken before the token is looked up): exhaustion is "unauthorized" (401), or null for none. */
   bucket: string | null;
   /** Refuse with "no-household" (409) when the space has no household row. */
   household?: boolean;
@@ -64,11 +58,11 @@ export type TeardownView = {
   youAccepted: boolean;
   devices: { shortId: string; label: string; accepted: boolean }[];
 };
-export type Limit = { ok: true } | { ok: false; retryAfterMs: number };
 /** "unauthorized" → 401, "not-encrypted" → 409. */
 export type JoinResult = { token: string } | "unauthorized" | "not-encrypted";
 
 const INVITE_TTL_MS = 24 * 3600_000;
+const HOUSEHOLD_CODE_TTL_MS = 7 * 24 * 3600_000;
 const LIMIT_WINDOW_MS = 60_000;
 const TOUCH_INTERVAL_MS = 10 * 60_000;
 /** Open shares per household; each is a Durable Object a teardown must visit. */
@@ -267,44 +261,16 @@ export class Registry extends DurableObject<Env> {
     this.count("requests", ok ? calls : 1);
   }
 
-  /** Calls a request made beyond what it prepaid, plus the call carrying them (see calls.ts). */
-  addRequests(n: number): void {
-    this.count("requests", n);
-  }
-
-  private async findDevice(token: string, ip: string, bucket: string | null): Promise<AuthResult> {
-    if (bucket !== null && !this.buckets.take(`${ip}:${bucket}`, 60, LIMIT_WINDOW_MS, this.now()).ok) {
-      return { kind: "unauthorized" };
-    }
-    const hash = await sha256Hex(token);
-    const row = this.ctx.storage.sql
-      .exec<{ id: string; space: string; short_id: string }>(
-        "SELECT id, space, short_id FROM devices WHERE token_hash = ?",
-        hash,
-      )
-      .toArray()[0];
-    if (!row) return { kind: "unauthorized" };
-    return { kind: "ok", deviceId: row.id, space: row.space, shortId: row.short_id };
-  }
-
-  /** `calls`: the request's Durable Object calls on success, this one included (calls.ts). */
-  async authenticate(token: string, ip: string, bucket: string | null, calls: number): Promise<AuthResult> {
-    const r = await this.findDevice(token, ip, bucket);
-    this.countCalls(r.kind === "ok", calls);
-    return r;
-  }
-
-  /** `calls` as for `authenticate`. */
-  async limit(key: string, max: number, windowMs: number, calls: number): Promise<Limit> {
-    const r = this.buckets.take(key, max, windowMs, this.now());
+  /** A bucket for `${ip}:${tag}`, `max` per window. `calls`: the request's Durable Object calls on success, this one included (calls.ts). */
+  async limit(ip: string, tag: string, max: number, calls: number): Promise<BucketResult> {
+    const r = this.buckets.take(`${ip}:${tag}`, max, LIMIT_WINDOW_MS, this.now());
     this.countCalls(r.ok, calls);
     return r;
   }
 
   /**
-   * The hot paths' one Registry call (records, blobs, bell, /me): in order, the dedicated bucket
-   * (429), the token (401), the household row (409), then touch, app, `/me` and share bytes.
-   * The same checks and order the separate calls had, so the wire answers are unchanged.
+   * Every authenticated route's one Registry call: in order, the dedicated bucket (429), the
+   * `bucket` tag (401), the token (401), the household row (409), then touch, app, `/me` and share bytes.
    */
   async access(a: AccessRequest): Promise<AccessResult> {
     const result = await this.accessChecks(a);
@@ -317,16 +283,23 @@ export class Registry extends DurableObject<Env> {
       const l = this.buckets.take(`${a.ip}:${a.limit.key}`, a.limit.max, LIMIT_WINDOW_MS, this.now());
       if (!l.ok) return { kind: "limited", retryAfterMs: l.retryAfterMs };
     }
-    if (a.token === null) return { kind: "unauthorized" };
-    const auth = await this.findDevice(a.token, a.ip, a.bucket);
-    if (auth.kind !== "ok") return { kind: "unauthorized" };
-    const { space } = auth;
+    if (a.bucket !== null && !this.buckets.take(`${a.ip}:${a.bucket}`, 60, LIMIT_WINDOW_MS, this.now()).ok) {
+      return { kind: "unauthorized" };
+    }
+    const row = this.ctx.storage.sql
+      .exec<{ id: string; space: string; short_id: string }>(
+        "SELECT id, space, short_id FROM devices WHERE token_hash = ?",
+        await sha256Hex(a.token),
+      )
+      .toArray()[0];
+    if (!row) return { kind: "unauthorized" };
+    const space = row.space;
     if (a.household && !this.hasHousehold(space)) return { kind: "no-household" };
     if (a.app !== undefined) this.learnApp(space, a.app);
     if (a.touch) this.touch(space);
-    const out: AccessResult = { ...auth };
+    const out: Extract<AccessResult, { kind: "ok" }> = { kind: "ok", deviceId: row.id, space, shortId: row.short_id };
     if (a.me) {
-      const me = this.meOf(auth.deviceId, space);
+      const me = this.meOf(row.id, space);
       if (!me) return { kind: "unauthorized" };
       out.me = me;
     }
@@ -338,15 +311,11 @@ export class Registry extends DurableObject<Env> {
     return this.ctx.storage.sql.exec("SELECT 1 FROM households WHERE id = ?", space).toArray().length > 0;
   }
 
-  async bootstrap(code: string, cellar: string, encrypted: boolean, app?: string): Promise<JoinResult> {
-    return this.redeemHouseholdCode(code, cellar, encrypted, app);
-  }
-
-  async mintHouseholdCode(ttlMs: number): Promise<{ code: string; expiresAt: number }> {
+  async mintHouseholdCode(): Promise<{ code: string; expiresAt: number }> {
     this.count("rows", 1);
     this.prune();
     const code = randomToken();
-    const expiresAt = Date.now() + ttlMs;
+    const expiresAt = Date.now() + HOUSEHOLD_CODE_TTL_MS;
     this.ctx.storage.sql.exec(
       "INSERT INTO household_codes (code_hash, expires_at) VALUES (?, ?)",
       await sha256Hex(code),
@@ -428,12 +397,6 @@ export class Registry extends DurableObject<Env> {
     if (by !== undefined && id !== by && this.hasTeardown(space)) return "teardown";
     this.count("rows", 1);
     return this.ctx.storage.sql.exec("DELETE FROM devices WHERE id = ? AND space = ?", id, space).rowsWritten > 0;
-  }
-
-  /** True if the token named a device, which is now deleted. */
-  async leave(token: string): Promise<boolean> {
-    this.count("rows", 1);
-    return this.ctx.storage.sql.exec("DELETE FROM devices WHERE token_hash = ?", await sha256Hex(token)).rowsWritten > 0;
   }
 
   private meOf(deviceId: string, space: string): MeView | null {
@@ -542,22 +505,13 @@ export class Registry extends DurableObject<Env> {
 
   async household(space: string): Promise<HouseholdRow | null> {
     const r = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        app: string;
-        created_at: string;
-        last_activity_at: string | null;
-        recovery_verifier: string | null;
-      }>("SELECT id, app, created_at, last_activity_at, recovery_verifier FROM households WHERE id = ?", space)
+      .exec<{ id: string; app: string; created_at: string; last_activity_at: string | null }>(
+        "SELECT id, app, created_at, last_activity_at FROM households WHERE id = ?",
+        space,
+      )
       .toArray()[0];
     if (!r) return null;
-    return {
-      id: r.id,
-      app: r.app,
-      createdAt: r.created_at,
-      lastActivityAt: r.last_activity_at,
-      hasRecoveryVerifier: r.recovery_verifier !== null,
-    };
+    return { id: r.id, app: r.app, createdAt: r.created_at, lastActivityAt: r.last_activity_at };
   }
 
   /** 201 stored, 204 already that verifier, 200 replaced (`current` hashes to the stored one), 409 otherwise. */

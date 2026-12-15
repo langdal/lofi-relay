@@ -146,7 +146,7 @@ describe("records", () => {
     const frozen = Date.now();
     await (runInDurableObject as any)(reg, ((i: any) => void (i.now = () => frozen)) as any);
     try {
-      for (let i = 0; i < 600; i++) expect((await reg.limit(`${addr}:/crypt`, 600, 60_000, 1)).ok).toBe(true);
+      for (let i = 0; i < 600; i++) expect((await reg.limit(addr, "/crypt", 600, 1)).ok).toBe(true);
       const headers = { Authorization: `Bearer ${token}`, "CF-Connecting-IP": addr };
       const res = await SELF.fetch(url(""), { headers });
       expect(res.status).toBe(429);

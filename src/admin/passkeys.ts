@@ -4,10 +4,10 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
-import { prepay } from "../calls";
 import { base64urlToBytes, randomToken, sha256Hex } from "../crypto";
 import { registryOf, type Env } from "../env";
-import { clientIp, empty, json, readBody, tooMany } from "../http";
+import { empty, json, readBody } from "../http";
+import { limited } from "../routes/guard";
 import { adminAuth, cookie, SESSION_COOKIE, setupCodeMatches } from "./auth";
 
 /** The cryptographic half of WebAuthn, behind a hook so tests can run without a real authenticator. */
@@ -51,20 +51,6 @@ function challengeOf(response: unknown): string | null {
   }
 }
 
-/** The admin-setup bucket, shared with adminAuth's: the setup code is the brute-forceable door. */
-async function setupBucket(req: Request, env: Env): Promise<Response | null> {
-  const l = await registryOf(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
-  return l.ok ? null : tooMany(l.retryAfterMs);
-}
-
-/** Setup-code check for registration options (the code is a header), throttled by setupBucket. */
-async function setupCodeOk(req: Request, env: Env, code: unknown): Promise<Response | "ok"> {
-  if (typeof code !== "string") return empty(401);
-  const hit = await setupBucket(req, env);
-  if (hit) return hit;
-  return (await setupCodeMatches(env, code)) ? "ok" : empty(401);
-}
-
 function sessionCookie(token: string, maxAge: number): string {
   return `${SESSION_COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`;
 }
@@ -90,8 +76,12 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   if (mutating && req.headers.get("X-Admin") !== "1") return empty(401);
 
   if (route === "passkeys/register/options") {
-    const ok = await setupCodeOk(req, env, req.headers.get("X-Setup-Code"));
-    if (ok !== "ok") return ok;
+    const code = req.headers.get("X-Setup-Code");
+    if (typeof code !== "string") return empty(401);
+    // The code is a header, so it is the setup bucket (shared with adminAuth's) that throttles guessing it.
+    const hit = await limited(req, env, "admin-setup", 30);
+    if (hit) return hit;
+    if (!(await setupCodeMatches(env, code))) return empty(401);
     const options = await generateRegistrationOptions({
       excludeCredentials: (await reg.listPasskeys()).map((p) => ({ id: p.id })),
       rpName: RP_NAME,
@@ -107,7 +97,7 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
 
   if (route === "passkeys/register/verify") {
     // The code is in the body, so the bucket is taken before the body is read.
-    const hit = await setupBucket(req, env);
+    const hit = await limited(req, env, "admin-setup", 30);
     if (hit) return hit;
     const body = await bodyOf(req);
     if (body instanceof Response) return body;
@@ -135,8 +125,8 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
 
   if (route === "login/options") {
     // Unauthenticated: throttled per address (sharing login/verify's bucket); the challenge is held in Registry memory, no row.
-    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000, prepay(env, 1));
-    if (!l.ok) return tooMany(l.retryAfterMs);
+    const hit = await limited(req, env, "admin-login", 20);
+    if (hit) return hit;
     const options = await generateAuthenticationOptions({ rpID, userVerification: "required" });
     await reg.putChallenge(options.challenge, "login", CHALLENGE_TTL_MS);
     // Whether any passkey exists decides which form the page shows before sign-in; it is not a secret worth a round trip.
@@ -144,8 +134,8 @@ export async function handlePasskeys(req: Request, env: Env): Promise<Response |
   }
 
   if (route === "login/verify") {
-    const l = await reg.limit(`${clientIp(req)}:admin-login`, 20, 60_000, prepay(env, 1));
-    if (!l.ok) return tooMany(l.retryAfterMs);
+    const hit = await limited(req, env, "admin-login", 20);
+    if (hit) return hit;
     const body = await bodyOf(req);
     if (body instanceof Response) return body;
     const challenge = challengeOf(body.response);

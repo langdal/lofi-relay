@@ -1,7 +1,7 @@
-import { prepay } from "../calls";
 import { sha256Hex, timingSafeEqualHex } from "../crypto";
 import { registryOf, type Env } from "../env";
-import { clientIp, empty, tooMany } from "../http";
+import { empty } from "../http";
+import { limited } from "../routes/guard";
 
 /** `.dev.vars.example`'s value. The Deploy page may pre-fill it, so a relay deployed with it unchanged stays locked. */
 export const SETUP_CODE_PLACEHOLDER = "replace-with-your-own-long-code";
@@ -41,8 +41,8 @@ export async function adminAuth(req: Request, env: Env): Promise<"ok" | Response
   const code = req.headers.get("X-Setup-Code");
   if (code !== null) {
     // Guessing the setup code is the one brute-forceable door; throttle it per address.
-    const l = await registryOf(env).limit(`${clientIp(req)}:admin-setup`, 30, 60_000, prepay(env, 1));
-    if (!l.ok) return tooMany(l.retryAfterMs);
+    const hit = await limited(req, env, "admin-setup", 30);
+    if (hit) return hit;
   }
   let ok = code !== null && (await setupCodeMatches(env, code));
   if (!ok) {

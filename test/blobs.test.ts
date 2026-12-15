@@ -104,7 +104,7 @@ describe("blobs", () => {
     const frozen = Date.now();
     await (runInDurableObject as any)(reg, ((i: any) => void (i.now = () => frozen)) as any);
     try {
-      for (let i = 0; i < 600; i++) expect((await reg.limit(`${addr}:/blobs`, 600, 60_000, 1)).ok).toBe(true);
+      for (let i = 0; i < 600; i++) expect((await reg.limit(addr, "/blobs", 600, 1)).ok).toBe(true);
       const res = await call("HEAD", hex(), token, undefined, addr);
       expect(res.status).toBe(429);
       expect(res.headers.get("retry-after")).not.toBeNull();

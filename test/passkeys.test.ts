@@ -325,7 +325,7 @@ describe("bounded passkey bodies", () => {
     await (runInDurableObject as any)(reg(), (i: any) => void (i.now = () => frozen));
     try {
       const addr = "203.0.113.91";
-      for (let n = 0; n < 30; n++) expect((await reg().limit(`${addr}:admin-setup`, 30, 60_000, 1)).ok).toBe(true);
+      for (let n = 0; n < 30; n++) expect((await reg().limit(addr, "admin-setup", 30, 1)).ok).toBe(true);
       const body = streamed(1024);
       const res = await streamCall("/admin/api/passkeys/register/verify", body.stream, { "CF-Connecting-IP": addr });
       expect(res.status).toBe(429);

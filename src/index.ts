@@ -52,7 +52,7 @@ export default {
     const unpaid = tally.made - tally.paid;
     if (unpaid > 0) {
       try {
-        await registryOf(env).addRequests(unpaid + 1);
+        await registryOf(env).count("requests", unpaid + 1);
       } catch {
         // an estimate: a lost report is not worth failing the request
       }

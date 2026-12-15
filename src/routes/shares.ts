@@ -1,7 +1,7 @@
 import { registryOf, type Env } from "../env";
 import { empty, json, readBody } from "../http";
 import { blobQuotaBytes, quotaRefusal, shareTtlMs } from "../quota";
-import { authed } from "./membership";
+import { authed } from "./guard";
 
 const SHARE_ID = /^[A-Za-z0-9_-]{32,64}$/;
 const BLOB_NAME = /^[0-9a-f]{64}$/;
@@ -26,7 +26,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
 
   if (m === "POST" && pathname === "/shares") {
     // Calls: this one, createShare, the Share's init.
-    const a = await authed(req, env, reg, "/shares", 3);
+    const a = await authed(req, env, "/shares", 3);
     if ("response" in a) return a.response;
     const sid = await reg.createShare(a.ok.space);
     if (sid === null) return empty(409);
@@ -53,7 +53,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   if (m === "PUT" && id && section !== "ack") {
     if (!SHARE_ID.test(id)) return empty(404);
     // Calls: this one, shareOwner, storedBytes, reserveShareBytes, the Share's write, the rows count.
-    const a = await authed(req, env, reg, "/shares", 6);
+    const a = await authed(req, env, "/shares", 6);
     if ("response" in a) return a.response;
     if ((await reg.shareOwner(id)) !== a.ok.space) return empty(404);
     const body = await readBody(req);

@@ -1,8 +1,10 @@
+export type BucketResult = { ok: true } | { ok: false; retryAfterMs: number };
+
 /** Token bucket per key (PROTOCOL §0.5): starts full, refills continuously at max/windowMs, each take costs 1. */
 export class TokenBuckets {
   private buckets = new Map<string, { tokens: number; at: number }>();
 
-  take(key: string, max: number, windowMs: number, now: number): { ok: true } | { ok: false; retryAfterMs: number } {
+  take(key: string, max: number, windowMs: number, now: number): BucketResult {
     const b = this.buckets.get(key) ?? { tokens: max, at: now };
     b.tokens = Math.min(max, b.tokens + ((now - b.at) / windowMs) * max);
     b.at = now;
