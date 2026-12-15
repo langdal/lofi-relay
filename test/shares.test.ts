@@ -142,6 +142,31 @@ describe("shares", () => {
     expect((await call("PUT", `/shares/${id2}`, token, bytes(900), small)).status).toBe(204);
   });
 
+  it("parallel share PUTs cannot race past the quota: 8 × 900 bytes at 1000 store at most one", async () => {
+    const small = { ...env, QUOTA_BYTES: "1000" } as typeof env;
+    const { token, space } = await attach();
+    const id = await create(token, small);
+    const statuses = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => call("PUT", i === 0 ? `/shares/${id}` : `/shares/${id}/blobs/${hex()}`, token, bytes(900), small).then((r) => r.status)),
+    );
+    expect(statuses.filter((s) => s === 204).length).toBeLessThanOrEqual(1);
+    expect(statuses.every((s) => s === 204 || s === 413)).toBe(true);
+    const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+    expect(await reg.shareBytes(space)).toBeLessThanOrEqual(1000);
+  });
+
+  it("reserveShareBytes checks and records in one step; releaseShareBytes gives the bytes back", async () => {
+    const { token, space } = await attach();
+    const id = await create(token);
+    const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
+    expect(await reg.reserveShareBytes(space, id, 600, 1000, 100)).toEqual({ ok: true });
+    expect(await reg.reserveShareBytes(space, id, 301, 1000, 100)).toEqual({ ok: false, used: 700 });
+    expect(await reg.shareBytes(space)).toBe(600);
+    await reg.releaseShareBytes(id, 600);
+    expect(await reg.shareBytes(space)).toBe(0);
+    expect(await reg.reserveShareBytes(space, id, 900, 1000, 100)).toEqual({ ok: true });
+  });
+
   it("share routes answer CORS like the rest", async () => {
     const res = await SELF.fetch("https://relay.test/shares/nope", { headers: { Origin: "https://app.test" } });
     expect(res.headers.get("access-control-allow-origin")).toBe("https://app.test");

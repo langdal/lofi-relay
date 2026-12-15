@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 import { empty, json, readBody } from "../http";
-import { householdUsage, quotaBytes, quotaRefusal, shareTtlMs } from "../quota";
+import { quotaBytes, quotaRefusal, shareTtlMs } from "../quota";
 import { authed } from "./membership";
 
 const SHARE_ID = /^[A-Za-z0-9_-]{32,64}$/;
@@ -50,23 +50,32 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   }
 
   if (m === "PUT" && id && section !== "ack") {
-    // Calls: this one, shareOwner, the quota's two, the Share's write, addShareBytes, the rows count.
-    const a = await authed(req, env, reg, "/shares", 7);
+    // Calls: this one, shareOwner, storedBytes, reserveShareBytes, the Share's write, the rows count.
+    const a = await authed(req, env, reg, "/shares", 6);
     if ("response" in a) return a.response;
     if (!SHARE_ID.test(id) || (await reg.shareOwner(id)) !== a.ok.space) return empty(404);
     const body = await readBody(req);
     if (body === "too-large") return empty(413);
-    const used = await householdUsage(env, a.ok.space);
+    // Counted even when the write overwrites, as the Node relay does. A blob or record PUT running
+    // at the same moment is not part of this reservation: together they may pass the quota by at most one request's bytes.
     const max = quotaBytes(env);
-    if (used + body.byteLength > max) return quotaRefusal(used, max);
-    if (section === "blobs") {
-      if (!BLOB_NAME.test(blobName)) return empty(400);
-      await shareOf(id).putBlob(blobName, body);
-    } else {
-      await shareOf(id).putPayload(body);
+    const householdBytes = await env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(a.ok.space)).storedBytes();
+    const r = await reg.reserveShareBytes(a.ok.space, id, body.byteLength, max, householdBytes);
+    if (!r.ok) return quotaRefusal(r.used, max);
+    try {
+      if (section === "blobs") {
+        if (!BLOB_NAME.test(blobName!)) {
+          await reg.releaseShareBytes(id, body.byteLength);
+          return empty(400);
+        }
+        await shareOf(id).putBlob(blobName!, body);
+      } else {
+        await shareOf(id).putPayload(body);
+      }
+    } catch (e) {
+      await reg.releaseShareBytes(id, body.byteLength);
+      throw e;
     }
-    // Counted even when the write overwrites, as the Node relay does.
-    await reg.addShareBytes(id, body.byteLength);
     await reg.count("rows", Math.ceil(body.byteLength / 1_048_576) + 2);
     return empty(204);
   }

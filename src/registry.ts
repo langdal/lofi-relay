@@ -625,9 +625,24 @@ export class Registry extends DurableObject<Env> {
     return r ? r.space : null;
   }
 
-  addShareBytes(id: string, n: number): void {
+  /**
+   * Quota for a share write, checked and recorded in one step (no await between them), so parallel
+   * share PUTs cannot all pass a check made before any of them is counted. `householdBytes` is the
+   * household's stored record and blob bytes, read by the caller just before. Release with
+   * `releaseShareBytes` if the write then fails.
+   */
+  reserveShareBytes(space: string, id: string, delta: number, max: number, householdBytes: number): { ok: true } | { ok: false; used: number } {
+    const used = this.shareBytes(space) + householdBytes;
+    if (used + delta > max) return { ok: false, used };
     this.count("rows", 1);
-    this.ctx.storage.sql.exec("UPDATE shares SET bytes = bytes + ? WHERE id = ?", n, id);
+    this.ctx.storage.sql.exec("UPDATE shares SET bytes = bytes + ? WHERE id = ?", delta, id);
+    return { ok: true };
+  }
+
+  /** Gives back a reservation whose write did not happen. */
+  releaseShareBytes(id: string, n: number): void {
+    this.count("rows", 1);
+    this.ctx.storage.sql.exec("UPDATE shares SET bytes = MAX(0, bytes - ?) WHERE id = ?", n, id);
   }
 
   /**

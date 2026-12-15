@@ -21,10 +21,3 @@ export function quotaRefusal(used: number, max: number): Response {
     "X-Cellar-Quota-Bytes": String(Math.max(0, max - used)),
   });
 }
-
-/** Everything a household stores that counts against its quota: records, blobs and shares. */
-export async function householdUsage(env: Env, space: string): Promise<number> {
-  const hh = env.HOUSEHOLD.get(env.HOUSEHOLD.idFromName(space));
-  const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-  return (await hh.storedBytes()) + (await reg.shareBytes(space));
-}

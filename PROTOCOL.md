@@ -285,7 +285,12 @@ capabilities. Valid id shape `^[A-Za-z0-9_-]{32,64}$`; blob name
 | anything else under `/shares` | | **404**: any other method, and any other path shape (a trailing segment, an empty hash, `/shares/:id/blobs` without one) |
 
 Share bytes
-count toward the household quota, including overwrites. Shares expire after
+count toward the household quota, including overwrites. A share PUT's bytes
+are checked and recorded in one registry step before the write (and given
+back if the write fails), so parallel share PUTs cannot together pass the
+quota. A blob or record PUT running at the same moment is checked in the
+household object instead, so the two together may exceed the quota by at most
+one request's bytes. Shares expire after
 the share TTL (an alarm in the share object removes them). Teardown removes
 every share the household owns.
 
