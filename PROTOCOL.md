@@ -92,8 +92,8 @@ prefixed with the client address (`CF-Connecting-IP`), never the token.
 
 `/crypt` was in this bucket until 2026-12-15 and moved out: opening a household of a few dozen
 wines makes ~35 record requests, a household's devices share an address, and a 401 there made the
-app treat the relay as empty and stop pushing until its next start. The Node relay still limits
-`/crypt` at 60 per minute with a 401.
+app treat the relay as empty and stop pushing until its next start. The Node relay made the same
+change (home-collection, the same day).
 
 **`/me` must answer 429, never 401, when limited.** A client reads a `/me` 401
 as "this device was retracted" and unpairs. `/me`, `/blobs`, `/capabilities`
