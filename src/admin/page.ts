@@ -139,9 +139,12 @@ async function showAdmin() {
   const out = el("div", { id: "code-out" });
   app.append(el("button", { id: "new-code", onclick: async () => {
     const r = await api("POST", "household-codes");
-    out.replaceChildren(el("code", { id: "household-code" }, r.code), " ",
-      el("button", { onclick: () => navigator.clipboard.writeText(r.code) }, "Copy"),
-      el("div", { class: "muted" }, "One time, valid for 7 days. Paste it into the app's relay setup."));
+    // The app asks for both; the server address is this page's own origin.
+    const copyRow = (label, id, value) => el("div", {}, label + " ", el("code", { id }, value), " ",
+      el("button", { onclick: () => navigator.clipboard.writeText(value) }, "Copy"));
+    out.replaceChildren(copyRow("Server address:", "server-address", location.origin),
+      copyRow("Code:", "household-code", r.code),
+      el("div", { class: "muted" }, "Paste both into the app's server setup. The code is one time, valid for 7 days."));
   } }, "Make a household code"), out);
 
   app.append(el("h2", {}, "Usage"), el("p", { class: "muted" }, "Estimate, counted by this relay. For exact figures see the ",
