@@ -12,7 +12,15 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   const { pathname } = new URL(req.url);
   if (pathname !== "/shares" && !pathname.startsWith("/shares/")) return null;
   const m = req.method;
-  const [id, section, blobName] = (pathname === "/shares" ? "" : pathname.slice("/shares/".length)).split("/");
+  // Exactly /shares, /shares/:id, /shares/:id/ack and /shares/:id/blobs/:hash; any other shape is 404.
+  const parts = pathname === "/shares" ? [] : pathname.slice("/shares/".length).split("/");
+  const shaped =
+    parts.length === 0 ||
+    (parts.length === 1 && parts[0] !== "") ||
+    (parts.length === 2 && parts[0] !== "" && parts[1] === "ack") ||
+    (parts.length === 3 && parts[0] !== "" && parts[1] === "blobs" && parts[2] !== "");
+  if (!shaped) return empty(404);
+  const [id, section, blobName] = parts;
   const reg = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
   const shareOf = (sid: string) => env.SHARE.get(env.SHARE.idFromName(sid));
 
@@ -26,7 +34,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
   }
 
   // Public reads never consume; a badly shaped or unregistered id never reaches a Share object.
-  if (m === "GET" && id && (!section || (section === "blobs" && blobName))) {
+  if (m === "GET" && id && section !== "ack") {
     if (!SHARE_ID.test(id) || (section && !BLOB_NAME.test(blobName!)) || (await reg.shareOwner(id)) === null) return empty(404);
     const bytes = section ? await shareOf(id).getBlob(blobName!) : await shareOf(id).getPayload();
     return bytes ? octets(bytes) : empty(404);
@@ -41,7 +49,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     return empty(204);
   }
 
-  if (m === "PUT" && id) {
+  if (m === "PUT" && id && section !== "ack") {
     // Calls: this one, shareOwner, the quota's two, the Share's write, addShareBytes, the rows count.
     const a = await authed(req, env, reg, "/shares", 7);
     if ("response" in a) return a.response;
@@ -51,7 +59,7 @@ export async function handleShares(req: Request, env: Env): Promise<Response | n
     const used = await householdUsage(env, a.ok.space);
     const max = quotaBytes(env);
     if (used + body.byteLength > max) return quotaRefusal(used, max);
-    if (section === "blobs" && blobName) {
+    if (section === "blobs") {
       if (!BLOB_NAME.test(blobName)) return empty(400);
       await shareOf(id).putBlob(blobName, body);
     } else {

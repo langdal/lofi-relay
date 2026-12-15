@@ -267,9 +267,9 @@ capabilities. Valid id shape `^[A-Za-z0-9_-]{32,64}$`; blob name
 | `POST /shares/:id/ack` | none | deletes the share; **always 204** |
 | `PUT /shares/:id` | yes | upload the payload (overwrites). **404** if unknown or owned by another household. Quota check as for blobs. **204**. |
 | `PUT /shares/:id/blobs/:hash` | yes | upload a photo; bad hash name **400** (after the quota check). **204**. |
-| anything else under `/shares` | | **404** |
+| anything else under `/shares` | | **404**: any other method, and any other path shape (a trailing segment, an empty hash, `/shares/:id/blobs` without one) |
 
-A PUT whose section is not `blobs` is treated as a payload upload. Share bytes
+Share bytes
 count toward the household quota, including overwrites. Shares expire after
 the share TTL (an alarm in the share object removes them). Teardown removes
 every share the household owns.

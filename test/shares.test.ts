@@ -70,16 +70,29 @@ describe("shares", () => {
     expect((await call("POST", `/shares/${"c".repeat(40)}/ack`, null)).status).toBe(204);
   });
 
-  it("PUT quirks: other sections are a payload upload; a bad blob name is 400, after the quota check", async () => {
+  // Was "PUT quirks: other sections are a payload upload": any trailing shape reached a handler (a PUT
+  // to /shares/:id/foo overwrote the payload, a GET with extra segments served the blob). Only the
+  // three documented shapes are routes now; a malformed (non-empty) blob name on PUT is still 400.
+  it("only /shares/:id, /shares/:id/ack and /shares/:id/blobs/:hash are routes; every other shape is 404", async () => {
     const { token } = await attach();
     const id = await create(token);
-    expect((await call("PUT", `/shares/${id}/foo`, token, new Uint8Array([4]))).status).toBe(204);
+    const h = hex();
+    expect((await call("PUT", `/shares/${id}`, token, new Uint8Array([4]))).status).toBe(204);
+    expect((await call("PUT", `/shares/${id}/blobs/${h}`, token, new Uint8Array([6]))).status).toBe(204);
+    expect((await call("PUT", `/shares/${id}/whatever`, token, new Uint8Array([5]))).status).toBe(404);
+    expect((await call("PUT", `/shares/${id}/blobs`, token, new Uint8Array([5]))).status).toBe(404);
+    expect((await call("PUT", `/shares/${id}/blobs/`, token, new Uint8Array([5]))).status).toBe(404);
+    expect((await call("PUT", `/shares/${id}/blobs/${h}/extra`, token, new Uint8Array([5]))).status).toBe(404);
+    expect((await call("PUT", "/shares/", token, new Uint8Array([5]))).status).toBe(404);
     expect(await text(await call("GET", `/shares/${id}`, null))).toEqual([4]);
-    expect((await call("PUT", `/shares/${id}/blobs`, token, new Uint8Array([5]))).status).toBe(204);
-    expect(await text(await call("GET", `/shares/${id}`, null))).toEqual([5]);
+    expect((await call("GET", `/shares/${id}/blobs/${h}/extra`, null)).status).toBe(404);
+    expect((await call("GET", `/shares/${id}/`, null)).status).toBe(404);
+    expect((await call("POST", `/shares/${id}/ack/extra`, null)).status).toBe(404);
+    expect((await call("POST", `/shares/${id}/blobs/${h}`, null)).status).toBe(404);
+    expect(await text(await call("GET", `/shares/${id}/blobs/${h}`, null))).toEqual([6]);
     expect((await call("PUT", `/shares/${id}/blobs/nothex`, token, bytes(1))).status).toBe(400);
     const small = { ...env, QUOTA_BYTES: "10" } as typeof env;
-    expect((await call("PUT", `/shares/${id}/blobs/nothex`, token, bytes(50), small)).status).toBe(413);
+    expect((await call("PUT", `/shares/${id}/blobs/nothex`, token, bytes(50), small)).status).toBe(413); // the quota comes first
   });
 
   it("round-trips a 3 MiB payload through chunking", async () => {
