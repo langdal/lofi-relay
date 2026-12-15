@@ -419,8 +419,13 @@ export class Registry extends DurableObject<Env> {
       .map((r) => ({ id: r.id, shortId: r.short_id, label: r.label }));
   }
 
-  /** True if a device of `space` with this id existed and was deleted. */
-  async revoke(space: string, id: string): Promise<boolean> {
+  /**
+   * True if a device of `space` with this id existed and was deleted. With `by` (a device revoking
+   * through POST /revoke), revoking another device while a teardown is pending is "teardown" (409):
+   * the ballot must not be forced by removing the devices that have not accepted.
+   */
+  async revoke(space: string, id: string, by?: string): Promise<boolean | "teardown"> {
+    if (by !== undefined && id !== by && this.hasTeardown(space)) return "teardown";
     this.count("rows", 1);
     return this.ctx.storage.sql.exec("DELETE FROM devices WHERE id = ? AND space = ?", id, space).rowsWritten > 0;
   }

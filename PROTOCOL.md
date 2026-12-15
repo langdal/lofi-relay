@@ -344,8 +344,11 @@ every share the household owns.
 ### 6.6 `POST /revoke`
 
 - Authenticated. Body `{"id": "<device uuid>"}`. **404** if the id is not a
-  device of the caller's household (the caller may revoke itself). **200**
-  `{}`. If the ballot is now ripe the teardown runs before the response.
+  device of the caller's household (the caller may revoke itself). **409** if
+  a teardown is pending and the id is another device: a ballot cannot be
+  forced by revoking the devices that have not accepted (revoking yourself and
+  `/leave` still work). **200** `{}`. If the ballot is now ripe the teardown
+  runs before the response.
 
 ### 6.7 `POST /leave`
 
@@ -379,7 +382,8 @@ exhaustion).
 
 A ballot is **ripe** when every current device of the household has accepted
 (stale ids of retracted devices are harmless). It is re-checked after
-`/revoke` and `/leave`. When ripe the teardown runs before the response: the
+`/revoke` (of the caller itself, while a ballot is pending), `/leave` and the
+admin's device removal. When ripe the teardown runs before the response: the
 household's records, blobs and sockets are wiped, its shares are removed (each
 share's registry row right after its contents, so a retry resumes where a
 crashed run stopped), then its credentials, invites, ballot and household row

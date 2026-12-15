@@ -106,7 +106,9 @@ export async function handleMembership(req: Request, env: Env): Promise<Response
     if ("response" in a) return a.response;
     const p = await parse(req);
     if ("response" in p) return p.response;
-    if (!(await reg.revoke(a.ok.space, str(p.body.id)))) return empty(404);
+    const r = await reg.revoke(a.ok.space, str(p.body.id), a.ok.deviceId);
+    if (r === "teardown") return empty(409);
+    if (!r) return empty(404);
     if (await reg.isRipe(a.ok.space)) await executeTeardown(env, a.ok.space);
     return json({});
   }

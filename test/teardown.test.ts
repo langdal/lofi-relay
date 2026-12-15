@@ -91,16 +91,35 @@ describe("teardown ballot", () => {
     expect(((await (await me(a.token)).json()) as any).teardown).toBeUndefined();
   });
 
-  it("revoking the last undecided device ripens the ballot", async () => {
+  // Was: the proposer revoked the undecided device. Revoking another device during a pending
+  // teardown is now 409 (so a ballot cannot be forced by removing the dissenters); the undecided
+  // device revoking itself still ripens it.
+  it("the last undecided device revoking itself ripens the ballot", async () => {
     const a = await attach();
     const bToken = await addDevice(a.token);
     const devices = (await reg().devices(a.space)) as { id: string; label: string }[];
     const b = devices.find((d) => d.label === "invited device")!;
     await authPost("/teardown", a.token);
-    expect((await authPost("/revoke", a.token, { id: b.id })).status).toBe(200);
+    expect((await authPost("/revoke", bToken, { id: b.id })).status).toBe(200);
     expect((await me(a.token)).status).toBe(401);
     expect((await me(bToken)).status).toBe(401);
     expect(await reg().household(a.space)).toBeNull();
+  });
+
+  it("while a teardown is pending, revoking another device is 409 and the household is intact", async () => {
+    const a = await attach();
+    const bToken = await addDevice(a.token);
+    const devices = (await reg().devices(a.space)) as { id: string; label: string }[];
+    const b = devices.find((d) => d.label === "invited device")!;
+    await authPost("/teardown", a.token);
+    expect((await authPost("/revoke", a.token, { id: b.id })).status).toBe(409);
+    expect(await reg().devices(a.space)).toHaveLength(2);
+    expect(await reg().household(a.space)).not.toBeNull();
+    expect((await me(bToken)).status).toBe(200);
+    // Once withdrawn, revoking another device works again.
+    expect((await send("DELETE", "/teardown", a.token)).status).toBe(200);
+    expect((await authPost("/revoke", a.token, { id: b.id })).status).toBe(200);
+    expect((await me(bToken)).status).toBe(401);
   });
 
   it("leaving the last undecided device ripens the ballot", async () => {
