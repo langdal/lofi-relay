@@ -72,6 +72,8 @@ const INVITE_TTL_MS = 24 * 3600_000;
 const LIMIT_WINDOW_MS = 60_000;
 const TOUCH_INTERVAL_MS = 10 * 60_000;
 const APP_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+/** Household ids are client-chosen (the apps use crypto.randomUUID()); anything else is refused as an unknown code. */
+const CELLAR_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export class Registry extends DurableObject<Env> {
   private buckets = new TokenBuckets();
@@ -358,7 +360,7 @@ export class Registry extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     this.prune();
     const valid = sql.exec("SELECT 1 FROM household_codes WHERE code_hash = ?", hash).toArray().length > 0;
-    if (!valid || cellar === "") return "unauthorized";
+    if (!valid || !CELLAR_PATTERN.test(cellar)) return "unauthorized";
     if (sql.exec("SELECT 1 FROM households WHERE id = ?", cellar).toArray().length > 0) return "unauthorized";
     if (sql.exec("SELECT 1 FROM devices WHERE space = ? LIMIT 1", cellar).toArray().length > 0) return "unauthorized";
     if (encrypted !== true) return "not-encrypted";

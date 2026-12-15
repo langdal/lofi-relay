@@ -71,6 +71,16 @@ describe("bootstrap and /me", () => {
     expect((await post("/bootstrap", { secret: code, cellar: crypto.randomUUID(), encrypted: true })).status).toBe(200);
   });
 
+  it("a cellar id outside ^[A-Za-z0-9_-]{1,64}$ is 401 at both routes and does not burn the code", async () => {
+    for (const [route, field] of [["/bootstrap", "secret"], ["/household-invite/redeem", "code"]] as const) {
+      const code = await mintCode();
+      for (const cellar of ["x".repeat(200), "x".repeat(65), "a/b", "a b", "kælder", "a.b"]) {
+        expect((await post(route, { [field]: code, cellar, encrypted: true })).status).toBe(401);
+      }
+      expect((await post(route, { [field]: code, cellar: `A-z_${crypto.randomUUID()}`.padEnd(64, "9"), encrypted: true })).status).toBe(200);
+    }
+  });
+
   it("household-invite/redeem behaves like bootstrap on the same code table", async () => {
     const code = await mintCode();
     const cellar = crypto.randomUUID();

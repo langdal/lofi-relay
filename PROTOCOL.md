@@ -41,8 +41,9 @@ differences from the Node relay are collected in section 11.
     `"recovered device"` (from `/recovery/claim`).
   - `shortId` is 4 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, unique
     within a household.
-- Household ids are chosen by the client (a UUID) and are not validated beyond
-  being non-empty.
+- Household ids are chosen by the client (a UUID) and must match
+  `^[A-Za-z0-9_-]{1,64}$`; any other id is refused at `/bootstrap` and
+  `/household-invite/redeem` as an unknown code would be (401, code not burned).
 
 ### 0.3 Request size cap
 
@@ -286,7 +287,7 @@ every share the household owns.
 - **`secret` is a household code** (minted at `/admin` or by
   `POST /household-invite`), not the setup code. A household code is
   single-use.
-- **401**: unknown or expired code; empty `cellar`; `cellar` already known (it
+- **401**: unknown or expired code; `cellar` not matching `^[A-Za-z0-9_-]{1,64}$` (empty included); `cellar` already known (it
   has a household row or any device). The code is not burned.
 - **409**: `encrypted` is not exactly `true`. The code is not burned.
 - Otherwise the code is spent, a household row is created with `app` (a name
